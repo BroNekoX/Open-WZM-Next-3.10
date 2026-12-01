@@ -29,13 +29,23 @@
 - **中文语言包**：调用游戏自带语言包的切换接口。
 - **运行时诊断通道**：平时完全不写盘，收到命令才写一次 `out.json`，不挂在启动路径上。
 - **贴图档位与线程调度**：默认**不修改**引擎配置；只有在显式开启时才动。
+- **本地对局页用引擎原生页当底**（4.3）：`MenuBuilder.BuildRegisteredType('mobilegmsmenu', {})`
+  自带原生背景 / 返回按钮 / 标题，自绘灰底与自绘返回全部删除；做法见 `docs/native-page-4.3.md`。
+- **人机分配**：主机固定在我方（`BotTeams.Friendly`），我方人机 `teamSize-1`、
+  对面 `BotTeams.Enemy` 满编 `teamSize`，避免出现 4v6 / 6v4 的错位。
 
 ## 3. 目录
 
 ```
 work/
-  build.py            把注入脚本 + 启动页重新打进 .apks（需要自备拆分包与签名密钥）
+  build.py            以「上一版正式 .apks」为基线，只换 arm split 里的 harness（推荐）
+  make_d42.py         注入脚本生成器：一次解析、稳态只 pcall 的注入体 + 页面源码 + 原生页
   lab.py              设备 CLI：status / log / send / lua / texture / install / launch …
+  map_pcs.py          回溯 PC → 函数表映射（配合 pass/dispatch 采样定位热点）
+  find_writer.py      ADRP+STR 扫描：谁在写某个全局地址（例如 Lua 状态/全局表）
+  find_newstate.py    LuaJIT 簇探测：找 lua_newstate / 状态取值函数
+  perf.sh             GPU busy + 逐线程 CPU 采样（只读 /proc 与 kgsl）
+  probe.sh            单次运行时探针：读一段 JS 回来
   lab_patch.py        补丁驱动：跑 patch_*.py 后过一遍 node --check
   patch_v22.py        旧版注入脚本的锚定补丁链（每条编辑都带断言）
   patch_v31.py        3.1 的「流送 dvar 回退」补丁：两个 dvar 只读不写
@@ -60,6 +70,8 @@ work/
   analysis/           静态分析产物与笔记（见第 7 节）
 assets/index_v31.html 启动页
 docs/                 版本说明
+  native-page-4.3.md      用引擎注册页当底（原生返回 + 标题 + 背景）的完整做法
+  optimization-status.md  性能现状：Vulkan 命令计数、A/B 数据、已排除的路线、下一步
 ```
 
 ## 4. 复现前提（需自备，仓库不提供）
@@ -74,25 +86,26 @@ docs/                 版本说明
 
 ```bash
 # 0) 准备输入
-#    work/cn/arm.apk         你的 arm64 split（含注入槽位）
-#    work/cn/base.apk.orig   同版本未改动的 base
-#    work/out/splits/        en.apk、xx.apk、asset.apk
-#    work/tools/platform-tools/adb.exe   adb（或改 lab.py 里的 ADB）
+#    release/v4.1/WZM3.10-Next-CN-v4.1b.apks   上一版正式包（唯一基线）
+#    work/tools/platform-tools/adb.exe         adb（或改 lab.py 里的 ADB）
 
-# 1) 打补丁并检查语法
-python work/patch_v31.py <升级前的注入脚本.js> work/cn/lab_startup.js
+# 1) 生成/更新注入脚本（需要你自己的 src/d41/lab_startup.js 与 src/d41/lab_modeselect.lua 作为输入；
+#    仓库不附带注入体成品，只提供生成器）
+python work/make_d42.py           # 生成 src/d42/lab_startup.js + 内嵌页面
+node --check src/d42/lab_startup.js
 
-# 2) 打包
+# 2) 打包（其它 split 逐字节搬运，只重签 arm）
 WZM_KS=release/your.keystore WZM_KS_PASS=*** \
-  python work/build.py work/cn/lab_startup.js out.apks
+  python work/build.py release/v4.1/WZM3.10-Next-CN-v4.1b.apks work/cn/lab_startup.js work/out/next.apks
 
 # 3) 装机（就地升级，保留数据）
-python work/lab.py install out.apks
+python work/lab.py install work/out/next.apks
 
 # 4) 排障
 python work/lab.py status        # 读一次 out.json
 python work/lab.py log 200       # 事件日志尾巴
 python work/lab.py send work/probe/sched_state.js
+bash work/perf.sh 8              # GPU busy + 逐线程 CPU
 ```
 
 ## 6. 包体检
@@ -131,14 +144,24 @@ python work/verify_build.py <拆分包目录 | *.apks | *.xapk>
 
 **注意**：表里的地址只对 **3.10（changelist 19854920）** 有效，换了版本必须重跑，锚点会漂移。
 
-## 8. 已知限制
+## 8. 更新记录（4.x）
+
+| 版本 | 内容 |
+| --- | --- |
+| 4.1b | 基线正式包：注入体每次 UI VM 返回都重推 47 KB，稳定但开销大 |
+| 4.2 | 注入改成「解析一次 + 稳态 pcall」；页面源码内联进 VM；崩溃日志独立窗口；配装持久化按路径深度还原 |
+| 4.3 | 本地对局页改用引擎原生页（自带返回/标题/背景）；人机分配修正（我方 teamSize-1 / 对面 teamSize）；诊断钩子默认全关（实测整机 CPU 179→125~138 ticks/s） |
+
+性能侧的实测结论（GPU 是瓶颈、VRS 驱动不支持、shader 不在资源包里）见 `docs/optimization-status.md`。
+
+## 9. 已知限制
 
 - 表与锚点是静态产物，不保证跨版本可用；`verify_build.py` 会给迁移率。
 - 只做本机离线；CDN/资源下载依赖游戏自身的逻辑，仓库不提供绕过。
 - 8 GB 机型长时间对局内存吃紧，CLI 里保留了纹理档位与清理入口。
 - 反汇编与分析是人工阅读，不保证语义完整；没有反编译器时只到"结构 + 交叉引用"。
 
-## 9. 法律与免责
+## 10. 法律与免责
 
 1. **非官方**：本项目与 Activision Publishing, Inc.、Raven Software、Treyarch、网易及其关联公司
    没有任何关系，未获其授权、认可或支持。所有商标、游戏名称、引擎与技术归各自权利人所有。
