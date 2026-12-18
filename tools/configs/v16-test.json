@@ -1,0 +1,6 @@
+{
+ "diag": false,
+ "texture": null,
+ "perf": {"fsr": 2, "lod": -1000, "distant": 0, "culling": 1, "shadows": 0, "texture": 2},
+ "modes": ["sd", "dm", "ctf", "gr", "hq", "sab", "arena", "ffa"]
+}

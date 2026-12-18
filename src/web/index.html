@@ -1,0 +1,1579 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#040504">
+<title>Call of Duty®: Warzone™ Mobile</title>
+<link rel="stylesheet" href="fonts.css">
+<style>
+:root{
+  --white:#fff;
+  --dim:rgba(255,255,255,.62);
+  --faint:rgba(255,255,255,.34);
+  --line:rgba(255,255,255,.20);
+  --green:#6FA45B;
+  --sans:"PingFang SC","HarmonyOS Sans SC","Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --disp:"Stratum2","Bahnschrift SemiCondensed","Bahnschrift","Arial Narrow",var(--sans);
+  --num:"DIN Condensed Bold","Stratum2","Bahnschrift","Arial Narrow",var(--sans);
+  --ease:cubic-bezier(.22,.8,.24,1);
+  --edge:clamp(24px,5vw,72px);
+  --focus:#A8D590;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{height:100%}
+html{background:#040504}
+body{
+  margin:0;overflow:hidden;background:#040504;color:var(--white);
+  font:400 14px/1.5 var(--sans);
+  -webkit-font-smoothing:antialiased;
+  -webkit-tap-highlight-color:transparent;
+  -webkit-user-select:none;user-select:none;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;border-radius:0}
+img{display:block;max-width:100%}
+[hidden]{display:none!important}
+::selection{background:#fff;color:#000}
+:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+
+/* ---------- 背景 ---------- */
+#app{position:fixed;inset:0;overflow:hidden;transition:opacity .6s ease,transform 1.1s var(--ease)}
+body.is-done #app{opacity:0;transform:scale(1.04)}
+.media{position:absolute;inset:0;background:#050604}
+.media__img{position:absolute;inset:0;background:url("bg_cdni.jpg") center center/cover no-repeat;transform:scale(1.03)}
+.media__v{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+  opacity:0;transform:scale(1.03);
+  filter:saturate(1.05) contrast(1.04) brightness(.96);
+  transition:opacity 1.2s ease;
+}
+.media__v.is-on{opacity:1}
+.veil{
+  position:absolute;inset:0;pointer-events:none;
+  background:
+    linear-gradient(180deg,rgba(3,4,3,.72) 0%,rgba(3,4,3,.06) 24%,rgba(3,4,3,0) 50%,rgba(3,4,3,.55) 82%,rgba(3,4,3,.90) 100%),
+    radial-gradient(120% 100% at 50% 45%,rgba(0,0,0,0) 40%,rgba(0,0,0,.48) 100%);
+}
+
+/* ---------- 顶栏 ---------- */
+.hud{
+  position:fixed;left:0;right:0;top:0;z-index:30;
+  display:flex;align-items:center;justify-content:space-between;gap:20px;
+  padding:calc(env(safe-area-inset-top,0px) + clamp(12px,2.4vh,26px)) calc(env(safe-area-inset-right,0px) + var(--edge)) 0 calc(env(safe-area-inset-left,0px) + var(--edge));
+  opacity:0;transform:translateY(-12px);pointer-events:none;
+  transition:opacity .8s ease .15s,transform .9s var(--ease) .15s;
+}
+body.is-ready .hud{opacity:1;transform:none}
+.logo{
+  height:clamp(56px,12vmin,104px);width:auto;transform-origin:top left;
+  filter:drop-shadow(0 6px 22px rgba(0,0,0,.95));
+}
+/* ---------- 顶栏右侧按钮组：Warzone 方形「图标 + 选项」键 ---------- */
+.hud__r{display:flex;align-items:center;justify-content:flex-end;gap:10px;pointer-events:auto}
+.optbtn{
+  --wz-line:rgba(255,255,255,.16);
+  position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;
+  gap:clamp(8px,1.2vmin,10px);
+  /* Warzone 方形键：黑色直角底 + 顶部微亮渐变 + 48px 触控高度。 */
+  height:48px;padding:0 clamp(14px,2.1vmin,18px);
+  border:1px solid var(--wz-line);border-radius:0;
+  background:linear-gradient(180deg,#2B2B2B 0%,#1A1A1A 44%,#090909 100%);
+  color:#F2F2F2;
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  box-shadow:0 12px 30px -16px rgba(0,0,0,.98),inset 0 1px 0 rgba(255,255,255,.12);
+  overflow:hidden;
+  transition:border-color .2s,box-shadow .2s,transform .18s var(--ease),color .2s;
+}
+/* 内描边：黑色直角按钮里的细灰线 */
+.optbtn::after{
+  content:"";position:absolute;inset:3px;border:1px solid rgba(255,255,255,.06);
+  pointer-events:none;
+}
+/* 状态层：保留 hover / press 反馈，保持黑灰而不是选项窗的蓝色 */
+.optbtn::before{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(255,255,255,.13),rgba(255,255,255,.04));
+  opacity:0;transition:opacity .18s;
+}
+.optbtn:hover{border-color:rgba(255,255,255,.32);color:#fff}
+.optbtn:hover::before{opacity:.55}
+.optbtn:active::before{opacity:1}
+.optbtn:active{transform:scale(.98)}
+.optbtn:focus-visible{outline-color:#fff}
+.optbtn__ic{
+  position:relative;z-index:1;display:block;color:currentColor;
+  width:22px;height:22px;
+}
+.optbtn__tx{
+  position:relative;z-index:1;
+  font-size:13.5px;line-height:1;font-weight:600;
+  letter-spacing:.2em;text-indent:.2em;white-space:nowrap;
+}
+
+/* ---------- 底部加载 ---------- */
+.dock{
+  --gif:clamp(30px,4.6vmin,46px);
+  --gap:clamp(10px,1.6vmin,16px);
+  position:fixed;left:0;right:0;bottom:0;z-index:25;
+  display:flex;align-items:stretch;gap:clamp(12px,2.2vmin,24px);
+  padding:0 calc(env(safe-area-inset-right,0px) + var(--edge)) calc(env(safe-area-inset-bottom,0px) + clamp(30px,5.6vh,54px)) calc(env(safe-area-inset-left,0px) + var(--edge));
+  opacity:0;transform:translateY(22px);
+  transition:opacity .9s ease .3s,transform 1s var(--ease) .3s;
+}
+body.is-ready .dock{opacity:1;transform:none}
+.dock__main{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;gap:clamp(9px,1.5vmin,15px)}
+.dock__top{display:flex;align-items:center;gap:var(--gap)}
+.dock__gif{
+  width:var(--gif);height:var(--gif);
+  flex:none;object-fit:contain;align-self:center;
+  mix-blend-mode:screen;opacity:.95;
+}
+.dock__state{
+  flex:1;min-width:0;
+  font-size:clamp(12px,1.7vmin,16px);color:var(--dim);letter-spacing:.01em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  text-shadow:0 2px 10px rgba(0,0,0,.85);
+}
+.dock__note{
+  font-size:clamp(11px,1.5vmin,14px);line-height:1.35;color:var(--dim);
+  text-shadow:0 2px 10px rgba(0,0,0,.85);
+}
+.dock__note:empty{display:none}
+.dock__pct{
+  flex:none;display:flex;align-items:baseline;gap:1px;
+  font:400 clamp(24px,4vmin,40px)/1 var(--num);font-variant-numeric:tabular-nums;
+  text-shadow:0 3px 16px rgba(0,0,0,.9);
+}
+.dock__pct b{font-weight:400}
+.dock__pct i{font:400 clamp(11px,1.5vmin,14px)/1 var(--num);font-style:normal;color:var(--faint)}
+
+.bar{
+  position:relative;height:clamp(6px,.95vmin,9px);
+  background:rgba(255,255,255,.15);
+  box-shadow:0 8px 26px -8px rgba(0,0,0,.85);
+  overflow:hidden;
+}
+.bar__fill{
+  position:absolute;left:0;top:0;bottom:0;width:0;
+  background:#fff;
+  box-shadow:0 0 14px rgba(255,255,255,.45);
+  transition:width .3s linear;
+  will-change:width;
+}
+.bar__fill::after{
+  content:"";position:absolute;right:0;top:0;bottom:0;width:1px;background:#fff;
+  box-shadow:0 0 10px #fff;
+}
+
+/* ---------- 公告 ---------- */
+.modal{
+  position:fixed;inset:0;z-index:200;display:grid;place-items:center;
+  padding:24px;opacity:0;visibility:hidden;
+  transition:opacity .26s ease,visibility .26s;
+}
+.modal.is-on{opacity:1;visibility:visible}
+.modal__scrim{
+  position:absolute;inset:0;background:rgba(2,3,2,.78);
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+}
+.card{
+  position:relative;z-index:1;display:flex;flex-direction:column;
+  width:100%;max-width:clamp(520px,64vw,820px);max-height:min(92vh,860px);
+  border:1px solid rgba(255,255,255,.14);
+  background:linear-gradient(180deg,#21241F 0%,#101210 44%,#080908 100%);
+  box-shadow:0 50px 110px -40px #000;
+  transform:translateY(14px);opacity:0;
+  transition:transform .32s var(--ease),opacity .28s ease;
+}
+.modal.is-on .card{transform:none;opacity:1}
+.card__hd{
+  position:relative;flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:clamp(12px,1.8vmin,18px) clamp(18px,3.2vmin,34px) clamp(11px,1.7vmin,16px);
+}
+.card__hd::after{
+  content:"";position:absolute;left:clamp(18px,3.2vmin,34px);bottom:0;right:clamp(18px,3.2vmin,34px);
+  height:1px;background:rgba(255,255,255,.09);
+}
+.card__hd h2{
+  font:600 clamp(15px,2vmin,19px)/1 var(--sans);letter-spacing:.34em;color:#fff;
+}
+.card__x{
+  width:clamp(26px,3vmin,32px);height:clamp(26px,3vmin,32px);
+  flex:none;display:grid;place-items:center;
+  color:rgba(255,255,255,.52);transition:color .18s,background .18s;
+}
+.card__x svg{width:clamp(13px,1.5vmin,16px);height:clamp(13px,1.5vmin,16px)}
+.card__x:hover{color:#fff;background:rgba(255,255,255,.10)}
+
+.card__body{
+  flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding:clamp(16px,2.6vmin,26px) clamp(18px,3.2vmin,34px) clamp(18px,2.6vmin,26px);
+  -webkit-user-select:text;user-select:text;
+}
+.card__body::-webkit-scrollbar{width:5px}
+.card__body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18)}
+
+.card__body p{
+  font-size:clamp(14px,2.05vmin,18px);line-height:1.95;color:rgba(255,255,255,.60);
+}
+.card__body p b{color:#fff;font-weight:500}
+.card__body p + p{margin-top:2px}
+
+.vhd{display:flex;align-items:baseline;gap:12px;margin:clamp(22px,3.4vmin,34px) 0 4px}
+.vhd b{font:400 clamp(28px,4.4vmin,44px)/.9 var(--num);letter-spacing:.02em;color:#fff}
+.vhd span{font-size:clamp(12px,1.6vmin,14.5px);color:rgba(255,255,255,.55)}
+.vhd::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.10);transform:translateY(-4px)}
+
+.log{list-style:none;margin:12px 0 0;padding:0}
+.log li{
+  position:relative;padding:clamp(4px,.7vmin,7px) 0 clamp(4px,.7vmin,7px) clamp(16px,2.2vmin,22px);
+  font-size:clamp(13.5px,1.95vmin,17px);line-height:1.85;color:rgba(255,255,255,.66);
+}
+.log li::before{
+  content:"";position:absolute;left:0;top:clamp(13px,1.8vmin,17px);width:7px;height:1px;background:#84BC6C;
+}
+.log li b{color:#fff;font-weight:500}
+
+.card__ft{
+  flex:none;display:flex;justify-content:flex-end;
+  padding:clamp(13px,2vmin,20px) clamp(18px,3.2vmin,34px) calc(clamp(14px,2vmin,20px) + env(safe-area-inset-bottom,0px));
+  border-top:1px solid rgba(255,255,255,.08);
+}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;
+  height:clamp(38px,4.6vmin,48px);padding:0 clamp(26px,4vmin,44px);
+  border:1px solid var(--line);
+  background:rgba(0,0,0,.30);
+  font-size:clamp(12.5px,1.5vmin,14px);letter-spacing:.22em;color:#fff;
+  transition:background .2s,color .2s,border-color .2s;
+}
+.btn:hover{background:#fff;color:#0A0B0A;border-color:#fff}
+.btn:active{transform:translateY(1px)}
+
+/* ---------- 开场 boot ---------- */
+.boot{
+  position:fixed;inset:0;z-index:100;background:#040504;overflow:hidden;
+  display:grid;place-items:center;
+  transition:opacity 1.15s ease,visibility 1.15s;
+}
+.boot::before{
+  content:"";position:absolute;inset:0;
+  background:url("source/bg_general.jpg") center center/cover no-repeat;
+  transform:scale(1.06);
+  filter:brightness(2.6) saturate(1.15) contrast(1.04);
+}
+.boot::after{
+  content:"";position:absolute;inset:0;
+  background:
+    linear-gradient(180deg,rgba(4,5,4,.42) 0%,rgba(4,5,4,.10) 42%,rgba(4,5,4,.42) 72%,rgba(4,5,4,.88) 100%),
+    radial-gradient(90% 80% at 50% 46%,rgba(0,0,0,.10),rgba(0,0,0,.55) 100%);
+}
+.boot.is-out{opacity:0;visibility:hidden;pointer-events:none}
+.boot__inner{
+  position:relative;z-index:1;
+  display:flex;flex-direction:column;align-items:center;
+  gap:clamp(18px,3.2vmin,34px);
+  transform:translateY(-5vh);
+  animation:bootIn 1.2s .05s var(--ease) both;
+  transition:opacity .5s ease,transform .6s var(--ease);
+}
+.boot.is-out .boot__inner{opacity:0;transform:translateY(-5vh) scale(.985)}
+.boot__logo{
+  height:clamp(76px,15.5vmin,156px);width:auto;
+  filter:drop-shadow(0 10px 40px rgba(0,0,0,.9)) drop-shadow(0 0 50px rgba(255,255,255,.10));
+}
+.boot__line{display:flex;align-items:center;gap:clamp(10px,1.5vmin,15px)}
+.boot__gif{
+  width:clamp(22px,3vmin,30px);height:clamp(22px,3vmin,30px);
+  object-fit:contain;mix-blend-mode:screen;
+}
+.boot__txt{font-size:clamp(13px,1.75vmin,17px);color:rgba(255,255,255,.70);letter-spacing:.06em}
+.boot__txt b{font-family:var(--disp);font-weight:400;letter-spacing:.07em;color:#fff}
+
+/* ---------- 最底部状态 ---------- */
+.meta{
+  position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + clamp(7px,1.4vh,13px));
+  z-index:130;pointer-events:none;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:0 calc(env(safe-area-inset-right,0px) + var(--edge)) 0 calc(env(safe-area-inset-left,0px) + var(--edge));
+  font-size:clamp(10px,1.2vmin,12px);line-height:1;color:#fff;
+  letter-spacing:.08em;opacity:.70;
+  text-shadow:0 1px 6px rgba(0,0,0,.95);
+  transition:opacity .45s ease;
+}
+body.is-done .meta{opacity:0}
+.meta__code{display:flex;align-items:baseline;gap:1px;font-family:var(--num);letter-spacing:0}
+.meta__code b{font-weight:400}
+.meta__code i{font-style:normal;font-family:var(--num);color:rgba(255,255,255,.9)}
+.meta__net{display:flex;align-items:center;gap:7px}
+.meta__net i{
+  width:5px;height:5px;flex:none;background:#84BC6C;
+  box-shadow:0 0 8px rgba(132,188,108,.9);
+}
+.meta__net.is-off i{background:#8A8F88;box-shadow:none}
+.meta__net b{font-weight:400;color:#fff}
+
+@keyframes bootIn{from{opacity:0;transform:translateY(-5vh) scale(.97)}to{opacity:1;transform:translateY(-5vh)}}
+@keyframes riseIn{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:none}}
+@keyframes dropIn{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:none}}
+
+@media (orientation:portrait){
+  :root{--edge:6%}
+  .hud{padding-top:calc(env(safe-area-inset-top,0px) + 20px)}
+  .logo{height:56px}
+  .optbtn{height:48px}
+  .dock{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 34px)}
+  .card{max-height:78vh}
+}
+@media (max-width:520px){
+  .dock__state{font-size:12.5px}
+  .card__hd{padding:18px 18px 15px}
+  .card__hd::after{left:18px;right:18px}
+  .card__body{padding:18px}
+  .card__ft{padding:14px 18px calc(16px + env(safe-area-inset-bottom,0px))}
+  .optpage[data-pane="about"] .log.log--2{columns:1}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}
+}
+/* 启动阶段：关于按钮可用 */
+body.is-boot .hud{opacity:1;transform:none}
+body.is-boot .hud .logo{opacity:0}
+body.is-boot .optbtn{pointer-events:auto}
+.card__ft{display:flex;gap:12px;justify-content:flex-end}
+.btn.warn{color:#ffb8ac;border-color:rgba(255,120,100,.45)}
+.btn.warn:hover{background:#c8443a;border-color:#c8443a;color:#fff}
+
+/* ---------- 选项窗口：Material 3 左栏胶囊导航 + 右栏内容（蓝色主题） ---------- */
+#opt .card{background:#111318;border-color:rgba(190,210,255,.08)}
+#opt{--focus:#A8C7FA}
+#opt .card__body.optwrap{grid-template-columns:clamp(132px,17vmin,190px) minmax(0,1fr)}
+#opt .optnav{background:#161A22;border-right-color:rgba(190,210,255,.08)}
+#opt .optnav::-webkit-scrollbar-thumb{background:rgba(170,200,255,.18)}
+#opt .optitem{color:rgba(224,234,255,.72)}
+#opt .optitem:hover{background:rgba(120,165,255,.10);color:#fff}
+#opt .optitem:active{background:rgba(120,165,255,.16)}
+#opt .optitem.is-on{background:#1E4C8F;color:#EAF3FF}
+#opt .optitem.is-on:hover{background:#24579F}
+#opt .optitem__ic{color:rgba(196,214,255,.55)}
+#opt .optitem.is-on .optitem__ic{color:#BBD8FF}
+#opt .optpages{background:#111318}
+#opt .optfooter{flex:none;display:flex;justify-content:flex-end;align-items:center;padding:clamp(10px,1.4vmin,14px) clamp(16px,2.8vmin,28px) calc(clamp(12px,1.8vmin,16px) + env(safe-area-inset-bottom,0px));border-top:1px solid rgba(190,210,255,.08);background:#111318}
+#opt .optfooter .btn{
+  min-width:clamp(96px,12vmin,132px);height:clamp(38px,4.6vmin,44px);
+  border-radius:999px;border-color:rgba(168,199,250,.28);background:rgba(168,199,250,.12);
+  color:#D7E6FF;letter-spacing:.14em;
+}
+#opt .optfooter .btn:hover{background:#A8C7FA;color:#06121F;border-color:#A8C7FA}
+#opt .optact{
+  border-color:rgba(168,199,250,.28);background:rgba(168,199,250,.10);color:#D7E6FF;
+}
+#opt .optact:hover{background:#A8C7FA;color:#06121F;border-color:#A8C7FA}
+#opt .optact.optact--primary{background:#1E4C8F;border-color:rgba(168,199,250,.32);color:#EAF3FF}
+#opt .optact.optact--primary:hover{background:#2B63B8;color:#fff;border-color:#8FB6F5}
+#opt .optact[disabled],#opt .optact[disabled]:hover{background:rgba(168,199,250,.06);border-color:rgba(168,199,250,.12);color:rgba(215,230,255,.38)}
+#opt .optseg{display:inline-flex;gap:4px;padding:4px;border-radius:999px;background:rgba(0,0,0,.32);border:1px solid rgba(190,210,255,.12)}
+#opt .optseg__btn{min-width:clamp(58px,7vmin,74px);height:clamp(30px,3.8vmin,34px);border-radius:999px;color:rgba(224,234,255,.66);font-size:13px;letter-spacing:.08em;transition:background .18s,color .18s}
+#opt .optseg__btn:hover{background:rgba(120,165,255,.12);color:#fff}
+#opt .optseg__btn.is-on{background:#1E4C8F;color:#EAF3FF;font-weight:600}
+#opt .optseg__btn[disabled]{opacity:.45}
+
+.rescard{padding:clamp(12px,1.8vmin,16px) 0;border-bottom:1px solid rgba(190,210,255,.07)}
+.rescard:first-child{padding-top:0}
+.rescard:last-of-type{border-bottom:0}
+.rescard__hd{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}
+.rescard__hd h3{margin:0;font-size:clamp(14px,1.8vmin,16px);font-weight:600;letter-spacing:.04em;color:#F2F6FF}
+.resbadge{flex:none;font-size:clamp(11px,1.4vmin,12px);line-height:1.4;color:#A8C7FA;letter-spacing:.02em}
+.resbadge.is-ok{color:#8FE3B0}
+.resbadge.is-warn{color:#FFD08A}
+.resbadge.is-err{color:#FF9C8C}
+.resbar{height:6px;border-radius:999px;background:rgba(190,210,255,.10);overflow:hidden;margin:8px 0 2px}
+.resbar>i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#4C8DF6,#A8C7FA);transition:width .35s ease}
+.resmaplist{display:flex;flex-direction:column;gap:2px}
+.resmap{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid rgba(190,210,255,.06)}
+.resmap:last-child{border-bottom:0}
+.resmap__main{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px;overflow:hidden}
+.resmap__name{flex:none;font-size:14px;color:#F2F6FF}
+.resmap__detail{min-width:0;font-size:12px;color:rgba(215,230,255,.48);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resmap__acts{display:flex;gap:6px;flex:none}
+.resmap .optact{min-width:clamp(56px,7vmin,72px);height:clamp(28px,3.4vmin,32px);padding:0 10px}
+@media (max-width:560px){
+  #opt .card__body.optwrap{grid-template-columns:92px minmax(0,1fr)}
+  .resmap{flex-direction:column;align-items:stretch;gap:6px}
+  .resmap__main{flex-direction:column;align-items:flex-start;gap:2px;overflow:visible}
+  .resmap__detail{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.45}
+  .resmap__acts{justify-content:flex-end}
+}
+
+/* ---------- 关于：首行大标题 ---------- */
+.card__body p.about__lead{
+  font-size:clamp(15px,2.1vmin,19px);line-height:1.65;color:rgba(255,255,255,.72);
+  margin-bottom:2px;
+}
+.card__body p.about__lead b{
+  font:600 clamp(20px,2.9vmin,28px)/1.15 var(--disp);
+  letter-spacing:.04em;color:#fff;
+}
+.card__body p.about__tag{
+  margin:0;font-size:clamp(13px,1.7vmin,15px);line-height:1.5;
+  color:rgba(255,255,255,.55);letter-spacing:.03em;
+}
+/* 800x360 这类矮视口：8 条特色排两列，正文少留白 */
+.log.log--2{columns:2;column-gap:28px}
+.log.log--2 li{break-inside:avoid;-webkit-column-break-inside:avoid;page-break-inside:avoid}
+
+/* ---------- 选项窗口：Material 列表 -> 子页（关于是其中一页） ---------- */
+#opt .card{
+  max-width:clamp(600px,74vw,1000px);
+  /* 双栏固定高度：切换子页时弹窗不跟着内容长短跳动 */
+  height:min(86vh,640px);
+  border-radius:28px;border-color:rgba(255,255,255,.10);
+  background:#1A1C18;
+  overflow:hidden;                    /* 圆角裁住左右两栏 */
+  box-shadow:0 44px 110px -38px #000;
+}
+#opt .card__hd{
+  justify-content:flex-start;align-items:center;
+  gap:clamp(10px,1.6vmin,14px);
+  padding:clamp(14px,2.1vmin,20px) clamp(18px,3vmin,30px) clamp(12px,1.9vmin,18px);
+}
+#opt .card__hd::after{left:clamp(18px,3vmin,30px);right:clamp(18px,3vmin,30px)}
+.optcard__ttl{flex:1;min-width:0}
+#opt .card__hd h2{
+  font:600 clamp(16px,2.2vmin,20px)/1.2 var(--sans);
+  letter-spacing:.18em;color:#fff;margin:0;
+}
+.optcard__sub{
+  margin:4px 0 0;font-size:clamp(11px,1.5vmin,12.5px);line-height:1.4;
+  letter-spacing:.04em;color:rgba(255,255,255,.46);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.card__back{
+  flex:none;display:grid;place-items:center;
+  width:clamp(38px,4.6vmin,44px);height:clamp(38px,4.6vmin,44px);
+  margin-left:calc(-1 * clamp(5px,.9vmin,8px));
+  border-radius:50%;color:rgba(255,255,255,.78);
+  transition:background .18s,color .18s;
+}
+.card__back svg{width:clamp(20px,2.4vmin,24px);height:clamp(20px,2.4vmin,24px);display:block}
+.card__back:hover{background:rgba(255,255,255,.08);color:#fff}
+.card__back:active{background:rgba(255,255,255,.12)}
+#opt .card__x{
+  width:clamp(40px,4.8vmin,44px);height:clamp(40px,4.8vmin,44px);
+}
+#opt .card__x svg{width:clamp(17px,2vmin,19px);height:clamp(17px,2vmin,19px)}
+
+/* 双栏：左侧 MD3 导航栏（图标 + 文字，药丸指示器）+ 右侧内容区 */
+.card__body.optwrap{
+  display:grid;
+  grid-template-columns:clamp(148px,19vmin,204px) minmax(0,1fr);
+  align-items:stretch;
+  padding:0;overflow:hidden;
+}
+.optnav{
+  display:flex;flex-direction:column;gap:2px;
+  min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding:clamp(8px,1.4vmin,12px) clamp(8px,1.2vmin,12px) clamp(10px,1.6vmin,14px);
+  border-right:1px solid rgba(255,255,255,.07);
+  background:rgba(255,255,255,.02);
+}
+.optnav::-webkit-scrollbar{width:4px}
+.optnav::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16)}
+.optitem{
+  flex:none;display:flex;align-items:center;gap:clamp(9px,1.4vmin,12px);
+  width:100%;min-height:clamp(44px,5.6vmin,48px);
+  padding:0 clamp(10px,1.6vmin,14px);
+  border-radius:999px;text-align:left;color:rgba(255,255,255,.74);
+  transition:background .18s,color .18s;
+}
+.optitem:hover{background:rgba(255,255,255,.07);color:#fff}
+.optitem:active{background:rgba(255,255,255,.11)}
+.optitem.is-on{background:#33452B;color:#E6F4D8}      /* secondary-container 色调 */
+.optitem.is-on:hover{background:#3A4E30}
+.optitem__ic{
+  flex:none;display:grid;place-items:center;
+  width:22px;height:22px;color:rgba(255,255,255,.56);
+}
+.optitem.is-on .optitem__ic{color:#BFE3A4}
+.optitem__ic svg{width:22px;height:22px;display:block}
+.optitem__tx{flex:1;min-width:0;display:block}
+.optitem__tx b{
+  display:block;font-weight:500;font-size:clamp(13px,1.7vmin,14px);line-height:1.25;
+  letter-spacing:.04em;color:inherit;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.optitem.is-on .optitem__tx b{font-weight:600}
+/* 右栏：内容区独立滚动 */
+.optpages{
+  min-width:0;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding:clamp(14px,2.4vmin,24px) clamp(16px,2.8vmin,28px) clamp(16px,2.6vmin,26px);
+}
+.optpages::-webkit-scrollbar{width:5px}
+.optpages::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18)}
+.optpage{display:none}
+.optpage.is-on{display:block;animation:optIn .22s var(--ease) both}
+.optpage:focus{outline:none}
+.optpage > .vhd:first-child{margin-top:0}
+@keyframes optIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* 窄屏（360x800 这类竖屏）：左栏收窄成「图标 + 短文字」，右栏保住可读宽度。
+   必须排在双栏基础规则之后 —— 媒体查询不加特异性，位置即优先级。 */
+@media (max-width:560px){
+  .modal{padding:14px}
+  #opt .card{border-radius:22px}
+  .card__body.optwrap{grid-template-columns:104px minmax(0,1fr)}
+  .optnav{padding:6px 5px 8px}
+  .optitem{min-height:44px;gap:7px;padding:0 8px}
+  .optitem__ic,.optitem__ic svg{width:18px;height:18px}
+  .optitem__tx b{font-size:12px;letter-spacing:0}
+  .optpages{padding:12px 12px 14px}
+}
+
+/* 关于子页：8 条特色排两列，正文少留白（原来独立弹窗的紧凑规则搬到这里） */
+.optpage[data-pane="about"] .about__lead{margin:0;line-height:1.6}
+.optpage[data-pane="about"] .about__tag{margin:2px 0 0}
+.optpage[data-pane="about"] .vhd{margin:clamp(12px,1.8vmin,18px) 0 2px}
+.optpage[data-pane="about"] .log li{
+  padding-top:3px;padding-bottom:3px;
+  font-size:clamp(12.5px,1.7vmin,14px);line-height:1.7;
+}
+.optpage[data-pane="about"] .log.log--foot{
+  margin-top:clamp(10px,1.6vmin,14px);
+  padding-top:clamp(8px,1.2vmin,10px);
+  border-top:1px solid rgba(255,255,255,.08);
+}
+.optrow{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:clamp(8px,1.6vmin,14px);
+  padding:7px 0;
+  border-bottom:1px solid rgba(255,255,255,.06);
+}
+.optrow:last-child{border-bottom:0}
+.optrow__main{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px;overflow:hidden}
+.optrow__t{flex:none;font-size:14px;line-height:1.3;color:#fff}
+.optrow__d{min-width:0;font-size:12px;line-height:1.3;color:rgba(255,255,255,.46);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 窄屏（竖屏手机）：说明文字换到标题下一行并正常换行，避免被省略号裁掉。 */
+@media (max-width:560px){
+  .optrow__main{flex-direction:column;align-items:flex-start;gap:2px;overflow:visible}
+  .optrow__d{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.45}
+}
+.card__body p.optnote{margin:8px 0 0;font-size:12px;line-height:1.5;color:rgba(255,255,255,.40)}
+.optact{
+  flex:none;display:inline-flex;align-items:center;justify-content:center;
+  min-width:clamp(64px,8vmin,84px);height:clamp(26px,3.5vmin,30px);
+  padding:0 clamp(8px,1.4vmin,12px);
+  border:1px solid var(--line);background:rgba(0,0,0,.32);
+  font-size:12px;letter-spacing:.10em;color:#fff;
+  transition:background .2s,color .2s,border-color .2s,opacity .2s;
+}
+.optact:hover{background:#fff;color:#0A0B0A;border-color:#fff}
+.optact:active{transform:translateY(1px)}
+.optact[disabled],
+.optact[disabled]:hover{
+  color:rgba(255,255,255,.40);border-color:rgba(255,255,255,.12);
+  background:rgba(0,0,0,.20);
+}
+.optin{
+  flex:1;min-width:0;height:clamp(30px,3.8vmin,34px);
+  padding:0 clamp(9px,1.4vmin,12px);
+  border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.42);
+  color:#fff;font:400 13px/1 var(--sans);
+  outline:none;border-radius:0;
+  -webkit-user-select:text;user-select:text;
+}
+.optin::placeholder{color:rgba(255,255,255,.30)}
+.optin:focus{border-color:rgba(255,255,255,.50);background:rgba(0,0,0,.58)}
+
+/* 选项窗口里把行高与可点区域放大一档（Material 触控目标 >= 40px） */
+#opt .optrow{padding:clamp(9px,1.4vmin,12px) 0}
+#opt .optrow__t{font-size:clamp(14px,1.8vmin,15.5px)}
+#opt .optrow__d{font-size:clamp(11.5px,1.5vmin,13px)}
+#opt .optnote{font-size:clamp(12px,1.5vmin,13px);line-height:1.6}
+#opt .optact{
+  height:clamp(32px,4vmin,38px);border-radius:999px;
+  padding:0 clamp(14px,2vmin,20px);
+}
+#opt .optin{height:clamp(36px,4.4vmin,42px);border-radius:12px}
+#opt .optin:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+#opt .card__ft{
+  padding-top:clamp(10px,1.4vmin,14px);
+  padding-bottom:calc(clamp(12px,1.8vmin,16px) + env(safe-area-inset-bottom,0px));
+}
+#opt .btn{
+  height:clamp(40px,4.8vmin,46px);padding:0 clamp(24px,3.6vmin,38px);
+  border-radius:999px;background:rgba(255,255,255,.06);letter-spacing:.14em;
+}
+#opt .btn:hover{background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.26)}
+
+/* ---------- 开始游戏 ---------- */
+.startbtn{
+  position:fixed;left:0;right:0;bottom:clamp(90px,13vh,150px);
+  margin:0 auto;z-index:40;
+  display:none;align-items:center;justify-content:center;
+  width:min(46vw,420px);height:clamp(58px,7vh,76px);
+  border:1px solid rgba(255,255,255,.22);
+  background:var(--green);color:#061004;
+  font:700 clamp(16px,2.2vmin,20px)/1 var(--sans);letter-spacing:.30em;text-indent:.30em;
+  box-shadow:0 18px 46px -18px rgba(111,164,91,.90);
+  transition:background .2s ease,transform .18s var(--ease),box-shadow .2s ease;
+  animation:riseIn .5s var(--ease) both;
+}
+body.lab-done .startbtn{display:flex}
+body.lab-done .dock{display:none}
+.startbtn:hover{background:#7FB469;box-shadow:0 22px 54px -18px rgba(132,188,108,.95)}
+.startbtn:active{transform:translateY(1px)}
+.startbtn[disabled]{
+  background:#39452F;color:rgba(255,255,255,.45);
+  border-color:rgba(255,255,255,.10);box-shadow:none;cursor:default;
+}
+
+/* 矮视口（800x360 这类横屏手机）：压扁标题栏与导航项，5 项一屏放得下 */
+@media (max-height:460px){
+  #opt .card__hd{padding-top:8px;padding-bottom:8px}
+  #opt .optcard__sub{display:none}          /* 矮视口优先保证导航一屏可见 */
+  #opt .card__ft{padding-top:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
+  #opt .btn{height:38px}
+  .optnav{padding:4px 6px}
+  .optitem{min-height:36px;gap:8px;padding:0 10px}
+  .optitem__ic,.optitem__ic svg{width:18px;height:18px}
+  .optitem__tx b{font-size:13px}
+  .optpages{padding:10px 14px 12px}
+}
+</style>
+</head>
+<body class="is-boot">
+
+<div class="boot" id="boot">
+  <div class="boot__inner">
+    <img class="boot__logo" src="source/wzm-logo.png" alt="Call of Duty: Warzone Mobile">
+    <div class="boot__line">
+      <img class="boot__gif" src="source/wzm-loading.gif" alt="">
+      <span class="boot__txt">正在登入 <b>Warzone Mobile</b></span>
+    </div>
+  </div>
+</div>
+
+<div id="app">
+  <div class="media">
+    <div class="media__img"></div>
+    <video id="bgv" class="media__v" autoplay muted loop playsinline webkit-playsinline preload="auto" poster="bg_cdni.jpg">
+      <source src="source/wzm-start.mp4" type="video/mp4">
+    </video>
+  </div>
+  <div class="veil"></div>
+
+  <header class="hud">
+    <img class="logo" src="source/wzm-logo.png" alt="Call of Duty: Warzone Mobile">
+    <div class="hud__r">
+      <button class="optbtn" id="optBtn" type="button" aria-haspopup="dialog" aria-controls="opt" aria-expanded="false">
+        <svg class="optbtn__ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
+          <path d="M4 6h6M14 6h6M4 12h3M11 12h9M4 18h8M16 18h4"/>
+          <circle cx="12" cy="6" r="2"/>
+          <circle cx="9" cy="12" r="2"/>
+          <circle cx="14" cy="18" r="2"/>
+        </svg>
+        <span class="optbtn__tx">选项</span>
+      </button>
+    </div>
+  </header>
+
+  <footer class="dock">
+    <img class="dock__gif" src="source/wzm-loading.gif" alt="">
+    <div class="dock__main">
+      <div class="dock__top">
+        <span class="dock__state" id="size">正在加载资源</span>
+        <span class="dock__pct"><b id="pct">0</b><i>%</i></span>
+      </div>
+      <div class="bar"><div class="bar__fill" id="fill"></div></div>
+      <span class="dock__note" id="sub"></span>
+      <span class="dock__note" id="tip"></span>
+    </div>
+  </footer>
+</div>
+<button class="startbtn" id="labStart" type="button" disabled>开始游戏</button>
+
+<div class="modal" id="opt" role="dialog" aria-modal="true" aria-label="选项" aria-hidden="true">
+  <div class="modal__scrim" data-close></div>
+  <article class="card">
+    <div class="card__body optwrap" id="optBody">
+      <nav class="optnav" id="optNav" aria-label="选项分类">
+        <button class="optitem is-on" type="button" data-page="" aria-controls="optHome" aria-current="page">
+          <span class="optitem__ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+              <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>
+            </svg>
+          </span>
+          <span class="optitem__tx"><b>概览</b></span>
+        </button>
+        <button class="optitem" type="button" data-page="res" aria-controls="optRes">
+          <span class="optitem__ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+              <path d="M12 3v11M8 10l4 4 4-4"/>
+              <path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+            </svg>
+          </span>
+          <span class="optitem__tx"><b>资源</b></span>
+        </button>
+        <button class="optitem" type="button" data-page="mod" aria-controls="optMod">
+          <span class="optitem__ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+              <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z"/>
+              <path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/>
+            </svg>
+          </span>
+          <span class="optitem__tx"><b>Mod</b></span>
+        </button>
+        <button class="optitem" type="button" data-page="name" aria-controls="optName">
+          <span class="optitem__ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <circle cx="12" cy="8" r="3.4"/>
+              <path d="M5 20c0-3.6 3.1-5.8 7-5.8s7 2.2 7 5.8"/>
+            </svg>
+          </span>
+          <span class="optitem__tx"><b>改名</b></span>
+        </button>
+        <button class="optitem" type="button" data-page="about" aria-controls="optAbout">
+          <span class="optitem__ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <circle cx="12" cy="12" r="8.6"/>
+              <path d="M12 11v5.4M12 7.7v.6"/>
+            </svg>
+          </span>
+          <span class="optitem__tx"><b>关于</b></span>
+        </button>
+      </nav>
+
+      <div class="optpages" id="optPages">
+        <section class="optpage is-on" data-pane="" id="optHome" aria-label="概览" tabindex="-1">
+          <p class="optnote">启动页等 CDNI 校验结束后放行预登录检查，由引擎自己加载大厅；这里只显示引擎的真实状态。</p>
+          <div class="optrow">
+            <div class="optrow__main"><span class="optrow__t">资源校验</span><span class="optrow__d">首次联网启动会缓存约 1 MB 校验文件；之后无网、仅流量也能进</span></div>
+          </div>
+          <div class="optrow">
+            <div class="optrow__main"><span class="optrow__t">选项分类</span><span class="optrow__d">左侧切换：资源、Mod、改名、关于</span></div>
+          </div>
+          <div class="optrow">
+            <div class="optrow__main"><span class="optrow__t">资源</span><span class="optrow__d">高清串流、内容包与经典地图都由这里管理</span></div>
+          </div>
+          <p class="optnote">改名写入本地，下次进入大厅生效。</p>
+        </section>
+        <section class="optpage" data-pane="res" id="optRes" aria-label="资源" tabindex="-1">
+          <div class="rescard">
+            <div class="rescard__hd"><h3>基础资源管理</h3><span class="resbadge" id="resPackBadge">读取中</span></div>
+            <p class="optnote">游戏内容包与语言包。缺失的包会由游戏 CDN 下载，可在后台继续。</p>
+            <div class="resbar"><i id="resPackBar"></i></div>
+            <div class="optrow">
+              <div class="optrow__main"><span class="optrow__t" id="resPackTitle">内容包</span><span class="optrow__d" id="resPackDetail">等待游戏状态</span></div>
+              <button class="optact optact--primary" id="resPackBtn" type="button" disabled>下载</button>
+            </div>
+          </div>
+          <div class="rescard">
+            <div class="rescard__hd"><h3>高清资源串流</h3><span class="resbadge" id="resHdBadge">读取中</span></div>
+            <p class="optnote">地图高清细节在游玩时后台按需下载；关闭后使用较低细节，节省流量与空间。</p>
+            <div class="optseg" role="group" aria-label="高清资源串流">
+              <button class="optseg__btn" id="resHdOn" type="button" aria-pressed="false">开</button>
+              <button class="optseg__btn" id="resHdOff" type="button" aria-pressed="false">关</button>
+            </div>
+          </div>
+          <div class="rescard">
+            <div class="rescard__hd"><h3>下载全部高清资源</h3><span class="resbadge" id="resAllBadge">未开始</span></div>
+            <p class="optnote" id="resAllNote">把基础内容包与每张地图的高清细节保存到本机，离线也能使用。</p>
+            <div class="resbar"><i id="resAllBar"></i></div>
+            <div class="optrow">
+              <div class="optrow__main"><span class="optrow__t" id="resAllTitle">全部高清资源</span><span class="optrow__d" id="resAllDetail">等待游戏状态</span></div>
+              <button class="optact optact--primary" id="resAllBtn" type="button" disabled>下载全部</button>
+            </div>
+          </div>
+          <div class="rescard">
+            <div class="rescard__hd"><h3>地图资源管理</h3><span class="resbadge" id="resMapBadge">读取中</span></div>
+            <p class="optnote">旧版经典地图由本机下载并转换；安装或移除后需重启才会更新地图列表。</p>
+            <div class="resmaplist" id="resMapList"><p class="optnote">等待游戏状态</p></div>
+          </div>
+          <p class="optnote" id="resError"></p>
+        </section>
+        <section class="optpage" data-pane="mod" id="optMod" aria-label="模组" tabindex="-1">
+          <div class="optrow">
+            <div class="optrow__main"><span class="optrow__t">高级设置</span><span class="optrow__d">大厅左下角</span></div>
+          </div>
+          <div class="optrow">
+            <div class="optrow__main"><span class="optrow__t">本地对局</span><span class="optrow__d">大厅内选择模式与地图</span></div>
+          </div>
+          <div class="optrow">
+            <div class="optrow__main"><span class="optrow__t">Recomp Mod</span><span class="optrow__d" id="labModVer">当前版本：内置</span></div>
+            <button class="optact" type="button" id="labUpdCheck">检查更新</button>
+          </div>
+          <p class="optnote" id="labUpdMsg">检查更新走 GitHub 镜像（gh-proxy）。</p>
+          <p class="optnote">进入大厅后即可使用，不弹窗、不跳转。</p>
+        </section>
+        <section class="optpage" data-pane="name" id="optName" aria-label="改名" tabindex="-1">
+          <div class="optrow">
+            <input class="optin" id="labName" type="text" maxlength="16" placeholder="新昵称（最多 16 字）" autocomplete="off" spellcheck="false">
+            <button class="optact" type="button" id="labNameSave">保 存</button>
+          </div>
+          <p class="optnote">保存后写入本地，下次启动游戏生效。启动页与大厅「高级设置 → 改名」共用同一个名字。</p>
+        </section>
+        <section class="optpage" data-pane="about" id="optAbout" aria-label="关于" tabindex="-1">
+          <p class="about__lead"><b>WZM Next Project</b></p>
+          <p class="about__tag">使命召唤：战区手游 3.10 国内版 · 离线改造　|　仅替换脚本层，无需联网与账号</p>
+
+          <div class="vhd">离线版特色</div>
+
+          <ul class="log log--2">
+            <li><b>简体中文</b>　菜单、武器、地图、提示全中文</li>
+            <li><b>性能优化</b>　线程调度与渲染分档，比例 50/65/80/100%</li>
+            <li><b>全解锁</b>　武器、配件、迷彩、干员与皮肤</li>
+            <li><b>本地对战</b>　大逃杀与多人离线开局，人机可调</li>
+            <li><b>画质分档</b>　阴影、模型、远景与贴图独立设置</li>
+            <li><b>装备保存</b>　改枪与配装写入本地档案</li>
+            <li><b>联机</b>　同一网络内加入本地对局</li>
+            <li><b>崩溃留痕</b>　出错记录调用栈，可导出日志</li>
+          </ul>
+
+          <div class="vhd">致谢项目</div>
+
+          <ul class="log log--credits">
+            <li><b>WZM Recomp</b>：基于该版本深度优化打造。开发者：Takure</li>
+            <li><b>WZM-yueye(pro)</b>: 参考一些功能。开发者：月野枫溪</li>
+            <li><b>WZM工具箱</b>：参考一些功能。开发者：Iris</li>
+          </ul>
+
+          <ul class="log log--foot">
+            <li>By <b>BroNekoX</b>　官网 <b>wzmnext.cn</b>　B 站 <b>QuabldayX</b></li>
+            <li>仅供离线游玩与学习交流，请勿用于商业用途</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+
+    <footer class="optfooter">
+      <button class="btn" type="button" data-close>关 闭</button>
+    </footer>
+  </article>
+</div>
+
+<div id="lab-shim" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden;opacity:0">
+  <span id="stage"></span><span id="detail"></span><span id="fence"></span>
+  <span id="online"></span>
+</div>
+<div class="meta" id="meta">
+  <span class="meta__code"><b id="codeNum">0</b>:<i id="codeName">boot</i></span>
+  <span class="meta__net" id="net"><i></i>状态：<b id="netTxt">离线</b></span>
+</div>
+
+<audio id="bgm" src="source/bgm.mp3" loop preload="auto"></audio>
+
+<script>
+/* 启动页主逻辑。
+   1. sysReady 在 600ms 发送；CDNI 校验结束（isCDNIFinished）或出现引擎 prompt 才 passPreloginFence。
+      提前放行会让引擎转去自己的更新检查；是否真的进了大厅由 labPump 的 wzm state.ready 决定。
+   2. 每秒查完整状态（不轮转），按 CDNIStateString 显示阶段；到 canEnter+已发 fence 才 markReady。
+      没有静默窗口、没有超时猜状态。
+   3. 页面可用「开始游戏」 = 大厅已就绪（首选），或 CDNI 已结束/弹出网络选择提示。
+      没有跳过按钮，也不伪造进度。 */
+(function () {
+  var state = {}, seq = 0, done = false, timer = null, waited = 0, cell = 0, cellSince = 0,
+      fenceSent = false, pollN = 0, modReady = false, modState = null,
+      wzmPolling = false, startAt = Date.now();
+  window.labReady = false;
+  window.__labQ = 0;
+  var $ = function (id) { return document.getElementById(id); };
+  function fmt(n) {
+    if (n === null || n === undefined || n === '') return '—';
+    var v = Number(n);
+    if (!isFinite(v)) return String(n);
+    if (v >= 1073741824) return (v / 1073741824).toFixed(2) + ' GB';
+    if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB';
+    if (v >= 1024) return (v / 1024).toFixed(0) + ' KB';
+    return v + ' B';
+  }
+  /* 回调一跑就删，桥重复回调也不会留下挂在 window 上的闭包。 */
+  function q(field) {
+    var cb = 'labQuery' + (++seq);
+    window.__labQ++;
+    /* 回调漏一次就会留下闭包和 __labQ 计数；超时后删掉，避免长时间等待积累。 */
+    var to = setTimeout(function () { delete window[cb]; }, 15000);
+    window[cb] = function (v) { clearTimeout(to); delete window[cb]; state[field] = v; };
+    try { jsBridge.query('tos', field, cb); } catch (e) { clearTimeout(to); delete window[cb]; }
+  }
+  function post(n, d) {
+    try { if (d === undefined) jsBridge.post(n); else jsBridge.post(n, d); return true; }
+    catch (e) { return false; }
+  }
+  window.labPost = post;
+  function passFence() { if (!fenceSent && post('passPreloginFence')) fenceSent = true; }
+  function logline(s) {
+    if (window.console && typeof window.console.log === 'function') window.console.log(s);
+  }
+  /* 资源页的 wzm 桥。原版桥没有这个命名空间时静默返回 null，页面只显示未连接。 */
+  var wzmSeq = 0;
+  function wzmSend(o) { try { post('wzm', JSON.stringify(o)); } catch (e) {} }
+  function wzmQuery(field, fn) {
+    var cb = 'labWzm' + (++wzmSeq), finished = false;
+    var to = setTimeout(function () {
+      if (finished) return; finished = true; delete window[cb];
+      try { fn(null); } catch (e) {}
+    }, 2500);
+    window[cb] = function (v) {
+      if (finished) return; finished = true; clearTimeout(to); delete window[cb];
+      try { fn(v); } catch (e) {}
+    };
+    try { jsBridge.query('wzm', field, cb); } catch (e) {
+      if (!finished) { finished = true; clearTimeout(to); delete window[cb]; try { fn(null); } catch (_) {} }
+    }
+  }
+  window.labWzmPost = wzmSend;
+  window.labWzmQuery = wzmQuery;
+
+  var FIELDS = ['isPreloginFencePassed', 'isCDNIFinished', 'CDNIStateEnum', 'CDNIStateString',
+                'GetTotalSizeToDownload', 'GetDownloadedSizeInBytes', 'CDNICellularDownloadTip',
+                'CDNICellularDownloadPopup', 'CDNICellularOptionalDownloadPopup', 'CDNIPromptMessage',
+                'CDNIPromptName'];
+  /* v5：每秒轮询完整 11 字段，直到 isCDNIFinished / prompt 真正成立才发 fence 并停表。
+     没有 90s 静默窗口；轮转字段会让展示/蜂窝判断读到旧值。 */
+  function pollTick() {
+    for (var i = 0; i < FIELDS.length; i++) q(FIELDS[i]);
+  }
+  function stageNo() {
+    var n = state.CDNIStateEnum;
+    return (n === undefined || n === null || n === '') ? '—' : String(n);
+  }
+  function cdnDone() { return state.isCDNIFinished === true || state.isCDNIFinished === 'true'; }
+  function isCellular() {
+    var e = state.CDNIStateEnum, s = String(state.CDNIStateString || '');
+    return e === 31 || /cellular/i.test(s) || state.CDNICellularDownloadTip === true
+      || state.CDNICellularDownloadPopup === true || state.CDNICellularOptionalDownloadPopup === true;
+  }
+  /* 只在状态变化时打一行 LABBOOT，现场只有首拍和跳变，不会每拍刷屏。 */
+  var diagSig = '';
+  function diag() {
+    var cur = { stage: stageNo(), cdnFinished: state.isCDNIFinished === undefined ? '<undefined>' : state.isCDNIFinished,
+                fence: state.isPreloginFencePassed === undefined ? '<undefined>' : state.isPreloginFencePassed,
+                ready: modReady, fenceSent: !!fenceSent, onLine: navigator.onLine !== false };
+    var sig = JSON.stringify(cur);
+    if (sig === diagSig) return;
+    diagSig = sig;
+    logline('LABBOOT ' + JSON.stringify({ t: Date.now(), stage: cur.stage, cdnFinished: cur.cdnFinished,
+      fence: cur.fence, ready: cur.ready, onLine: cur.onLine, queries: window.__labQ }));
+  }
+  function markReady() {
+    if (done || window.labReady === true) return;
+    window.labReady = true;
+    if (timer) { clearInterval(timer); timer = null; }
+    document.body.classList.add('lab-done');
+    var btn = $('labStart'); if (btn) btn.disabled = false;
+    var pctEl = $('pct'), fillEl = $('fill'), sizeEl = $('size'), subEl = $('sub'), tipEl = $('tip');
+    if (pctEl) pctEl.textContent = '100';
+    if (fillEl) fillEl.style.width = '100%';
+    if (sizeEl) sizeEl.textContent = modReady ? '大厅已就绪' : (cdnDone() ? '资源校验完成' : '可以进入游戏');
+    if (subEl) subEl.textContent = modReady ? '大厅已就绪，可以开始游戏'
+      : (cdnDone() ? '资源校验完成，可以开始游戏'
+      : (state.CDNIPromptName ? '游戏有待确认的提示，点「开始游戏」继续' : '可以开始游戏，引擎会继续完成安装提示'));
+    if (tipEl) tipEl.textContent = '';
+  }
+  function finish() {
+    if (done) return;
+    done = true;
+    if (timer) { clearInterval(timer); timer = null; }
+    try {
+      var vv = $('bgv'); if (vv) { vv.pause(); vv.removeAttribute('src'); vv.load(); }
+      var aa = $('bgm'); if (aa) { aa.pause(); aa.removeAttribute('src'); aa.load(); }
+    } catch (e) {}
+    passFence();
+    setTimeout(function () { post('closeWebView'); }, 900);
+  }
+  window.labStart = finish;
+
+  function render() {
+    if (done) return;
+    var stageEl = $('stage'); if (stageEl) stageEl.textContent = stageNo();
+    var detailEl = $('detail'); if (detailEl && state.CDNIStateString !== undefined) detailEl.textContent = state.CDNIStateString || '—';
+    var fenceEl = $('fence');
+    if (fenceEl) fenceEl.textContent = state.isPreloginFencePassed === undefined ? '—' : (state.isPreloginFencePassed ? '已通过' : '等待中');
+    var onlineEl = $('online'); if (onlineEl) onlineEl.textContent = navigator.onLine === false ? '无网络' : '在线';
+    var got = Number(state.GetDownloadedSizeInBytes), tot = Number(state.GetTotalSizeToDownload);
+    var sizeEl = $('size'), fillEl = $('fill'), pctEl = $('pct');
+    if (sizeEl) {
+      if (isFinite(got) && isFinite(tot) && tot > 0) {
+        var pct = Math.max(0, Math.min(100, got / tot * 100));
+        sizeEl.textContent = fmt(got) + ' / ' + fmt(tot) + '（' + pct.toFixed(1) + '%）';
+        if (fillEl) fillEl.style.width = pct + '%';
+        if (pctEl) pctEl.textContent = String(Math.round(pct));
+      } else if (isFinite(got) && got > 0) {
+        sizeEl.textContent = fmt(got);
+      } else {
+        sizeEl.textContent = '正在加载资源';
+      }
+    }
+    if (isCellular()) { if (!cellSince) cellSince = Date.now(); cell++; } else { cell = 0; cellSince = 0; }
+    var subEl = $('sub');
+    var subText = '';
+    var detailText = String(state.CDNIStateString || '').trim();
+    if (cell > 2) subText = '引擎在询问移动网络下载，点「开始游戏」交给游戏自己的确认页';
+    else if (waited > 45 && !modReady) subText = '正在加载大厅（' + waited + ' 秒）';
+    else if (detailText && detailText !== '—') subText = detailText;
+    if (subEl && subEl.textContent !== subText) subEl.textContent = subText;
+
+    var prompt = !!state.CDNIPromptName;
+    var canEnter = modReady || cdnDone() || prompt || (cellSince > 0 && Date.now() - cellSince >= 2000);
+    /* v5：CDNI 校验真正完成（或 prompt/蜂窝 2s）才发 fence；提前放行会转去联网更新检查。
+       发送成功标记 fenceSent，下一步才 markReady。 */
+    if (canEnter) { passFence(); if (fenceSent) markReady(); }
+  }
+
+  function wzmPoll() {
+    if (wzmPolling || done || window.labReady === true) return;
+    wzmPolling = true;
+    wzmQuery('state', function (raw) {
+      wzmPolling = false;
+      var o = raw;
+      if (typeof raw === 'string') { try { o = JSON.parse(raw); } catch (e) { o = null; } }
+      if (!o || typeof o !== 'object') return;
+      modState = o;
+      if (o.ready === true) modReady = true;   /* 不能绕开 passPreloginFence；下一拍 render 会先 passFence 再 markReady */
+    });
+  }
+  window.labWzmState = function () { return modState; };
+
+  setTimeout(function () { post('sysReady'); FIELDS.forEach(q); wzmPoll(); diag(); }, 600);
+  timer = setInterval(function () {
+    if (done) return;
+    pollN++;
+    waited = Math.floor((Date.now() - startAt) / 1000);
+    pollTick();
+    wzmPoll();
+    render();
+    diag();
+  }, 1000);
+
+  window.addEventListener('pagehide', function () { if (timer) { clearInterval(timer); timer = null; } });
+  window.__labErr = [];
+  window.onerror = function (msg, src, line, col, err) {
+    var rec = { t: Date.now(), msg: String(msg), src: String(src || ''), line: line || 0, col: col || 0,
+                stack: (err && err.stack) ? String(err.stack).slice(0, 400) : '' };
+    window.__labErr.push(rec);
+    if (window.__labErr.length > 20) window.__labErr.shift();
+    logline('LABBOOT error ' + JSON.stringify(rec));
+    return true;
+  };
+})();
+</script>
+<script>
+/* ===== 展示层（只搬运，不改原版逻辑） =====
+   原版脚本写入：#stage=CDNIStateEnum 数字、#fill=进度、#size=字节/百分比、#online=网络
+   这里做三件事：把数字状态显示到左下角、按状态推进进度条、状态 6 时整体呈现 */
+(function () {
+  /* CDNIStateString 是引擎自己的阶段名（实测 CacheValidation → FetchingManifest → EnterFrontEnd → Idle）。
+     按原文显示并用已知译名，不再用 enum 数字猜一个假的阶段名。 */
+  var STATE_TEXT = { CacheValidation: '校验缓存', FetchingEnvironmentConfig: '获取环境配置', FetchingManifest: '获取资源清单', FinalizeFileSystemDB: '准备资源索引', EnterFrontEnd: '进入大厅', Idle: '空闲' };
+  /* 进度只跟状态数字走：0→0%，6→24%，25→90%，再往上缓升；原版放行即 100% */
+  function pctFor(n) {
+    if (!isFinite(n) || n <= 0) return 0;
+    if (n <= 6) return Math.round(n * 4);
+    if (n <= 25) return Math.round(24 + (n - 6) * (66 / 19));
+    return Math.min(97, Math.round(90 + (n - 25) * 0.5));
+  }
+  var $ = function (id) { return document.getElementById(id); };
+
+  var boot = $('boot'), fill = $('fill'), pct = $('pct'), size = $('size');
+  var code = $('codeNum'), name = $('codeName');
+  var online = $('online'), netTxt = $('netTxt');
+  var stage = $('stage');
+
+  var shown = false, lastCode = -1, lastW = '', lastNet = '';
+
+  function reveal() {
+    if (shown) return;
+    shown = true;
+    if (boot) { boot.classList.add('is-out'); setTimeout(function () { boot.style.display = 'none'; }, 1300); }
+    document.body.classList.remove('is-boot');
+    document.body.classList.add('is-ready');
+  }
+  function bar(v) {
+    var w = v + '%';
+    if (w === lastW) return;
+    lastW = w; fill.style.width = w;
+    if (pct) pct.textContent = String(v);
+  }
+
+  /* 每秒 4 次的轻量同步，全部读 DOM，不额外请求。
+     v56: 就绪后要真的停表。老版本每拍只 return，定时器和每拍一轮 DOM 读会一直跑到页面关闭；
+     这里留着句柄，ready（labReady / body.lab-done）后 clearInterval —— 只停这一个展示层同步表，
+     1 s 查询表仍由原版脚本自己管（markReady / finish / pagehide 里清）。 */
+  var syncTimer = setInterval(function () {
+    if (window.labReady === true || document.body.classList.contains('lab-done')) {
+      clearInterval(syncTimer); syncTimer = null;   /* 已就绪：停更，等玩家点开始游戏 */
+      return;
+    }
+    var raw = stage ? (stage.textContent || '').trim() : '';
+    var n = parseInt(raw, 10);
+    /* 只有在原版脚本报出真实下载百分比时才切到下载进度，否则按状态数字走 */
+    var bytes = !!(size && size.textContent && /（\d+(\.\d+)?%）/.test(size.textContent));
+    var w = fill ? (fill.style.width || '') : '';
+
+    if (isFinite(n) && n !== lastCode) {
+      lastCode = n;
+      if (code) code.textContent = String(n);
+      if (name) {
+        var detailEl = $('detail');
+        var detail = detailEl ? (detailEl.textContent || '').trim() : '';
+        name.textContent = (detail && detail !== '—') ? (STATE_TEXT[detail] || detail.slice(0, 20)) : ('阶段 ' + n);
+      }
+      if (n >= 6) reveal();                      /* 状态 6：进度条 / 按钮 / 视频 一起出 */
+    }
+    var hasBar = bytes && w !== '';
+    if (!hasBar) bar(pctFor(lastCode));
+    else if (hasBar && w !== lastW) {
+      lastW = w;
+      if (pct) pct.textContent = String(Math.round(parseFloat(w) || 0));
+    }
+    if (w === '100%') reveal();
+
+    if (lastCode >= 26) bar(100);
+    var t = online ? (online.textContent || '').trim() : '';
+    if (t && t !== lastNet) {
+      lastNet = t;
+      if (netTxt) netTxt.textContent = (t === '无网络' || t === '离线') ? '离线' : '在线';
+    }
+  }, 250);
+
+  setTimeout(reveal, 12000);                      /* 兜底：状态一直不来也不至于黑着 */
+
+  /* 选项窗口：Material 3 双栏 —— 左侧胶囊导航、右侧内容、底部一个关闭按钮。
+     焦点：打开进导航第一项，切换子页焦点留在导航项上（方向键可继续换页），关闭回右上按钮；
+     Tab 只在弹窗内循环，Esc 关闭。 */
+  var optModal = $('opt'), optBtn = $('optBtn');
+  var optNav = $('optNav'), optPages = $('optPages'), optBody = $('optBody');
+  var optItems = optNav ? optNav.querySelectorAll('[data-page]') : [];
+  var optPanes = optPages ? optPages.querySelectorAll('[data-pane]') : [];
+  var optOpen = false, optPage = '';
+  function getName() {
+    try { return localStorage.getItem('lab_name') || ''; } catch (e) { return ''; }
+  }
+  function setName(v) {
+    try { localStorage.setItem('lab_name', v); } catch (e) {}
+  }
+  function cleanName(v) {
+    var s = String(v == null ? '' : v), out = '';
+    for (var i = 0; i < s.length && out.length < 16; i++) {
+      var c = s.charCodeAt(i), ch = s.charAt(i);
+      if (c >= 0x20 && c !== 0x7f && ch !== '^' && ch !== '"' && ch !== '\\') out += ch;
+    }
+    return out.replace(/^ +| +$/g, '');
+  }
+  function optFocusables() {
+    if (!optModal) return [];
+    var all = optModal.querySelectorAll('button:not([disabled]),[href],input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])');
+    var out = [];
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].hidden || all[i].offsetParent === null) continue;
+      out.push(all[i]);
+    }
+    return out;
+  }
+  function optShow(key) {
+    var root = !key;
+    optPage = root ? '' : key;
+    /* 左栏常驻：只换选中态（MD3 药丸 + aria-current），不再藏导航 */
+    for (var i = 0; i < optItems.length; i++) {
+      var on = (optItems[i].getAttribute('data-page') || '') === optPage;
+      optItems[i].classList.toggle('is-on', on);
+      if (on) optItems[i].setAttribute('aria-current', 'page');
+      else optItems[i].removeAttribute('aria-current');
+    }
+    /* 右栏只显示对应子页；概览的 data-pane 为空串，和 optPage 空串天然对应 */
+    for (var j = 0; j < optPanes.length; j++) {
+      optPanes[j].classList.toggle('is-on', optPanes[j].getAttribute('data-pane') === optPage);
+    }
+    if (optBody) optBody.scrollTop = 0;
+    if (optPages) optPages.scrollTop = 0;
+    if (optPage === 'res' && window.labWzmPost) window.labWzmPost({ a: 'omap', v: 'list' });
+  }
+  function optFocusPage(key) {
+    /* 焦点留在导航项：方向键能接着换页，也让读屏仍停在分类上 */
+    var want = key || '';
+    for (var i = 0; i < optItems.length; i++) {
+      if ((optItems[i].getAttribute('data-page') || '') === want) { optItems[i].focus(); return; }
+    }
+    if (optItems[0]) optItems[0].focus();
+  }
+  function optOpenPage(key) {
+    optShow(key);
+    setTimeout(function () { if (optOpen) optFocusPage(key); }, 20);
+  }
+  function setOpt(on) {
+    if (!optModal) return;
+    optOpen = !!on;
+    if (on) {
+      optShow('');
+      var ni = $('labName');
+      if (ni && !ni.value) ni.value = getName();
+      optModal.classList.add('is-on');
+      optModal.setAttribute('aria-hidden', 'false');
+      if (optBtn) optBtn.setAttribute('aria-expanded', 'true');
+      if (typeof resPollStart === 'function') resPollStart();
+      setTimeout(function () { if (optOpen) optFocusPage(''); }, 40);
+    } else {
+      /* 入口只有一个：关闭时焦点固定回到右上按钮，触屏点按没有焦点也成立。 */
+      if (optBtn && optBtn.focus) optBtn.focus();
+      optModal.classList.remove('is-on');
+      optModal.setAttribute('aria-hidden', 'true');
+      if (optBtn) optBtn.setAttribute('aria-expanded', 'false');
+      if (typeof resPollStop === 'function') resPollStop();
+    }
+  }
+  if (optBtn) optBtn.addEventListener('click', function () { setOpt(true); });
+  if (optModal) optModal.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('[data-close]')) setOpt(false);
+  });
+  for (var oi = 0; oi < optItems.length; oi++) {
+    optItems[oi].addEventListener('click', function () { optOpenPage(this.getAttribute('data-page')); });
+  }
+  /* 方向键在左侧栏切换（Home / End 到首尾）；只接管导航项上的按键，输入框不受影响 */
+  if (optNav) optNav.addEventListener('keydown', function (e) {
+    var k = e.key, at = -1, to = -1, i;
+    for (i = 0; i < optItems.length; i++) { if (optItems[i] === document.activeElement) { at = i; break; } }
+    if (at < 0) return;
+    if (k === 'ArrowDown' || k === 'ArrowRight') to = (at + 1) % optItems.length;
+    else if (k === 'ArrowUp' || k === 'ArrowLeft') to = (at - 1 + optItems.length) % optItems.length;
+    else if (k === 'Home') to = 0;
+    else if (k === 'End') to = optItems.length - 1;
+    if (to < 0) return;
+    e.preventDefault();
+    optShow(optItems[to].getAttribute('data-page'));
+    optItems[to].focus();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (!optOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setOpt(false);
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    var f = optFocusables();
+    if (!f.length) return;
+    var first = f[0], last = f[f.length - 1], a = document.activeElement;
+    if (e.shiftKey && (a === first || !optModal.contains(a))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (a === last || !optModal.contains(a))) { e.preventDefault(); first.focus(); }
+  });
+
+  /* 资源页：状态全部来自 mod 的 wzm 桥（进入游戏主菜单后由 harness / Lua 填）。
+     桥没接通时只显示「等待游戏状态」，不伪造进度和已安装状态。 */
+  var resState = null, resBad = 0, resTimer = null, resBusy = false, resShown = false;
+  function resSize(n) {
+    var v = Number(n);
+    if (!isFinite(v) || v < 0) return '—';
+    if (v >= 1073741824) return (v / 1073741824).toFixed(1) + ' GB';
+    if (v >= 1048576) return Math.round(v / 1048576) + ' MB';
+    if (v >= 1024) return Math.round(v / 1024) + ' KB';
+    return Math.round(v) + ' B';
+  }
+  function resEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  function resText(id, t) { var el = $(id); if (el) el.textContent = t; }
+  function resBadge(id, t, cls) {
+    var el = $(id); if (!el) return;
+    el.textContent = t;
+    el.className = 'resbadge' + (cls ? ' ' + cls : '');
+  }
+  function resBar(id, frac) {
+    var el = $(id); if (!el) return;
+    el.style.width = (frac == null) ? '0%' : Math.max(0, Math.min(100, frac * 100)).toFixed(1) + '%';
+  }
+  function resButton(id, label, enabled) {
+    var el = $(id); if (!el) return;
+    el.textContent = label;
+    el.disabled = !enabled;
+  }
+  function resMapList(om) {
+    var list = $('resMapList'); if (!list) return;
+    var maps = (om && Array.isArray(om.maps)) ? om.maps : null;
+    if (!maps || !maps.length) {
+      var why = om && om.loading ? '正在读取地图清单…' : (om && om.err ? '清单读取失败：' + om.err : '等待游戏状态');
+      if (om && om.err && !om.loading) resBadge('resMapBadge', '读取失败', 'is-err');
+      else resBadge('resMapBadge', '读取中', '');
+      var fresh = !list.querySelector('.resmap');
+      if (fresh) list.innerHTML = '<p class="optnote">' + resEsc(why) + '</p>';
+      else if (!resShown) list.innerHTML = '<p class="optnote">' + resEsc(why) + '</p>';
+      return;
+    }
+    var installed = 0, anyBusy = maps.some(function (m) { return !!m.busy; }), h = '';
+    maps.forEach(function (m) {
+      if (m.installed) installed++;
+      var desc;
+      if (m.busy) desc = '下载并构建 ' + Math.max(0, Math.min(100, Number(m.pct) || 0)) + '%';
+      else if (m.last && m.last.state === 'error') desc = '失败：' + String(m.last.err || '未知错误');
+      else if (m.last && m.last.state === 'removed') desc = '已移除，重启后从地图列表消失';
+      else if (m.installed) desc = '已安装，重启后进入地图列表';
+      else desc = '下载约 ' + resSize(m.dl) + ' · 占用约 ' + resSize(m.size || m.out);
+      var label = m.installed ? '移除' : '安装';
+      var disabled = !!m.busy || (!m.installed && anyBusy) || (m.installed && anyBusy);
+      h += '<div class="resmap"><div class="resmap__main"><span class="resmap__name">' + resEsc(m.name || m.ref) +
+        '</span><span class="resmap__detail">' + resEsc(desc) + '</span></div><div class="resmap__acts">' +
+        '<button class="optact' + (m.installed ? '' : ' optact--primary') + '" type="button" data-omap="' + resEsc(m.ref) +
+        '" data-act="' + (m.installed ? 'remove' : 'install') + '"' + (disabled ? ' disabled' : '') + '>' + label + '</button></div></div>';
+    });
+    list.innerHTML = h;
+    resBadge('resMapBadge', installed + ' / ' + maps.length + ' 已安装', installed === maps.length ? 'is-ok' : '');
+  }
+  function resRender() {
+    var s = resState;
+    if (!s) {
+      if (resBad >= 3) resText('resError', '未连接游戏资源桥：请确认模组已启用并重启。');
+      return;
+    }
+    resShown = true;
+    var p = s.content;
+    if (p) {
+      var tot = Number(p.tot) || 0, got = Number(p.got) || 0, miss = Number(p.missing) || 0,
+          paused = Number(p.paused) || 0, busy = Number(p.busy) || 0, n = Number(p.n) || 0,
+          free = p.free != null ? resSize(p.free) : '';
+      resBar('resPackBar', tot > 0 ? got / tot : null);
+      if (busy > 0) {
+        resBadge('resPackBadge', '下载中', 'is-warn');
+        resText('resPackTitle', busy + ' 个内容包下载中');
+        resText('resPackDetail', resSize(got) + ' / ' + resSize(tot) + (free ? ' · 剩余 ' + free : ''));
+        resButton('resPackBtn', '暂停', true);
+      } else if (miss + paused > 0) {
+        resBadge('resPackBadge', '未完整', 'is-warn');
+        resText('resPackTitle', (miss + paused) + ' 个内容包未下载');
+        resText('resPackDetail', resSize(got) + ' / ' + resSize(tot) + (free ? ' · 剩余 ' + free : ''));
+        resButton('resPackBtn', '下载', true);
+      } else {
+        resBadge('resPackBadge', '已完整', 'is-ok');
+        resText('resPackTitle', '全部内容包已安装');
+        resText('resPackDetail', resSize(tot) + ' · ' + n + ' 个内容包' + (free ? ' · 剩余 ' + free : ''));
+        resButton('resPackBtn', '已完整', false);
+      }
+    } else {
+      resBadge('resPackBadge', '等待游戏', '');
+      resText('resPackTitle', '内容包');
+      resText('resPackDetail', s.menu ? '正在读取内容包状态…' : '进入游戏主菜单后读取');
+      resButton('resPackBtn', '下载', false);
+      resBar('resPackBar', null);
+    }
+
+    var md = s.set && s.set.map_detail_dl !== undefined && s.set.map_detail_dl !== null
+      ? !(Number(s.set.map_detail_dl) === 0) : null;
+    resBadge('resHdBadge', md === null ? '等待游戏' : (md ? '已开启' : '已关闭'), md === null ? '' : (md ? 'is-ok' : 'is-warn'));
+    ['resHdOn', 'resHdOff'].forEach(function (id) {
+      var el = $(id); if (!el) return;
+      var on = (id === 'resHdOn') ? md === true : md === false;
+      el.classList.toggle('is-on', !!on);
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      el.disabled = md === null;
+    });
+
+    var A = s.alldl;
+    if (!A) {
+      resBadge('resAllBadge', '等待游戏', '');
+      resText('resAllTitle', '全部高清资源');
+      resText('resAllDetail', s.menu ? '正在读取计划…' : '进入游戏主菜单后可下载');
+      resButton('resAllBtn', '下载全部', false);
+      resBar('resAllBar', null);
+    } else if (A.state === 'waiting') {
+      resBadge('resAllBadge', '等待游戏', '');
+      resText('resAllTitle', '开始下载全部高清资源');
+      resText('resAllDetail', '主菜单就绪后自动开始');
+      resButton('resAllBtn', '等待', false);
+      resBar('resAllBar', null);
+    } else if (A.state === 'planning') {
+      resBadge('resAllBadge', '统计中', 'is-warn');
+      resText('resAllTitle', '正在列出地图高清细节…');
+      resText('resAllDetail', '请稍候');
+      resButton('resAllBtn', '统计中', false);
+      resBar('resAllBar', null);
+    } else if (A.state === 'running' || A.state === 'paused') {
+      var have = Number(A.have) || 0, total = Number(A.total) || 0, done = Number(A.done) || 0, allN = Number(A.n) || 0;
+      resBadge('resAllBadge', A.state === 'paused' ? '已暂停' : '下载中', A.state === 'paused' ? 'is-warn' : 'is-warn');
+      resText('resAllTitle', resSize(have) + ' / ' + resSize(total));
+      resText('resAllDetail', done + ' / ' + allN + ' 个文件' + (A.failed ? ' · ' + A.failed + ' 个失败' : ''));
+      resButton('resAllBtn', A.state === 'paused' ? '继续' : '暂停', true);
+      resBar('resAllBar', total > 0 ? have / total : null);
+    } else if (A.state === 'done') {
+      resBadge('resAllBadge', A.failed ? '部分失败' : '已完成', A.failed ? 'is-warn' : 'is-ok');
+      resText('resAllTitle', A.failed ? A.failed + ' 个文件未能下载' : '全部高清资源已保存');
+      resText('resAllDetail', resSize(A.total) + (A.skins ? '' : ' · 未含皮肤') + (A.failed ? ' · 可重试' : ''));
+      resButton('resAllBtn', A.failed ? '重试' : '已完成', !!A.failed);
+      resBar('resAllBar', 1);
+    } else if (A.state === 'error') {
+      resBadge('resAllBadge', '失败', 'is-err');
+      resText('resAllTitle', '下载全部已停止');
+      resText('resAllDetail', String(A.err || '未知错误'));
+      resButton('resAllBtn', '重试', true);
+      resBar('resAllBar', null);
+    } else {
+      resBadge('resAllBadge', '未开始', '');
+      resText('resAllTitle', '每张地图的高清细节');
+      resText('resAllDetail', A.total ? '约 ' + resSize(A.total) : '内容包 + 地图高清详情');
+      resButton('resAllBtn', '下载全部', true);
+      resBar('resAllBar', null);
+    }
+
+    resMapList(s.omap);
+    resText('resError', resBad >= 3 ? '未连接游戏资源桥：请确认模组已启用并重启。' : '');
+  }
+  function resPollOnce() {
+    if (!optOpen || resBusy) return;
+    if (!window.labWzmQuery) { resBad++; if (resBad >= 3) resRender(); return; }
+    resBusy = true;
+    window.labWzmQuery('state', function (raw) {
+      resBusy = false;
+      if (raw == null || raw === '' || raw === 'null') { resBad++; if (resBad >= 3) resRender(); return; }
+      var s = null;
+      try { s = (typeof raw === 'string') ? JSON.parse(raw) : raw; } catch (e) { s = null; }
+      if (!s || typeof s !== 'object') { resBad++; if (resBad >= 3) resRender(); return; }
+      resBad = 0;
+      resState = s;
+      syncNameFromState(s);
+      resRender();
+      if (!s.omap || !s.omap.maps || !s.omap.maps.length) {
+        if (!s.omap || !s.omap.loading) { if (window.labWzmPost) window.labWzmPost({ a: 'omap', v: 'list' }); }
+      }
+    });
+  }
+  function resPollStart() {
+    if (resTimer) return;
+    resBad = 0;
+    resPollOnce();
+    resTimer = setInterval(resPollOnce, 1000);
+  }
+  function resPollStop() {
+    if (resTimer) { clearInterval(resTimer); resTimer = null; }
+  }
+  function resCmd(o) { if (window.labWzmPost) window.labWzmPost(o); resPollOnce(); }
+  /* 名字只认引擎 state：启动页和高级设置页写的是同一份，谁改都回填到这里。 */
+  var nameDirty = false, namePending = '', nameLegacyTried = false, legacyName = '';
+  function syncNameFromState(s) {
+    if (!s || typeof s !== 'object' || typeof s.name !== 'string' || s.name === '') return;
+    var sn = cleanName(s.name);
+    if (!sn) return;
+    if (nameDirty) {
+      if (namePending && cleanName(namePending) === sn) nameDirty = false;
+      else return;   /* 等引擎确认刚保存的名字，不被迟到的旧 state 回填 */
+    }
+    /* 旧版启动页把名字只存在 localStorage，进程在落盘前崩过；首次看到引擎仍是默认名时补发一次。 */
+    if (sn === 'NextUser') {
+      if (legacyName) return;
+      var ln = cleanName(getName());
+      if (!nameLegacyTried) {
+        nameLegacyTried = true;
+        if (ln && ln !== 'NextUser' && window.labWzmPost) {
+          legacyName = ln;
+          window.labWzmPost({ a: 'name', v: ln });
+          return;
+        }
+      }
+    } else if (legacyName) {
+      legacyName = '';
+    }
+    if (getName() !== sn) setName(sn);
+    var ni = $('labName');
+    if (ni && document.activeElement !== ni && !nameDirty && ni.value !== sn) ni.value = sn;
+  }
+  if ($('resPackBtn')) $('resPackBtn').addEventListener('click', function () {
+    var p = resState && resState.content;
+    if (!p) return;
+    resCmd({ a: 'content', v: (Number(p.busy) > 0) ? 'pause' : 'download' });
+  });
+  if ($('resHdOn')) $('resHdOn').addEventListener('click', function () { resCmd({ a: 'set', k: 'map_detail_dl', v: '1' }); });
+  if ($('resHdOff')) $('resHdOff').addEventListener('click', function () { resCmd({ a: 'set', k: 'map_detail_dl', v: '0' }); });
+  if ($('resAllBtn')) $('resAllBtn').addEventListener('click', function () {
+    var A = resState && resState.alldl;
+    if (!A) return;
+    resCmd({ a: 'alldl', v: (A.state === 'running') ? 'pause' : 'start' });
+  });
+  if ($('resMapList')) $('resMapList').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-omap]') : null;
+    if (!b || b.disabled) return;
+    resCmd({ a: 'omap', v: b.getAttribute('data-act'), ref: b.getAttribute('data-omap') });
+  });
+  setTimeout(function () { if (window.labWzmPost) window.labWzmPost({ a: 'opened' }); }, 200);
+  setTimeout(function () {
+    if (!window.labWzmQuery) return;
+    window.labWzmQuery('state', function (raw) {
+      if (raw == null || raw === '' || raw === 'null') return;
+      try { syncNameFromState((typeof raw === 'string') ? JSON.parse(raw) : raw); } catch (e) {}
+    });
+  }, 800);
+
+  /* 改名：写 localStorage，同时通知引擎 */
+  /* 检查更新：读 GitHub release（走 gh-proxy 镜像），拿不到就当离线 */
+  var UPD_API = 'https://gh-proxy.com/https://api.github.com/repos/Warzone-Mobile-Recompiled/wzm-releases/releases/latest';
+  var updBtn = $('labUpdCheck'), updMsg = $('labUpdMsg'), modVer = $('labModVer');
+  if (updBtn && updBtn.addEventListener) updBtn.addEventListener('click', function () {
+    if (updBtn.disabled) return;
+    updBtn.disabled = true;
+    if (updMsg) updMsg.textContent = '正在检查…';
+    var finish = function (t) { if (updMsg) updMsg.textContent = t; updBtn.disabled = false; };
+    var to = setTimeout(function () { finish('检查超时：当前网络打不开镜像，稍后再试。'); }, 12000);
+    try {
+      fetch(UPD_API, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+        clearTimeout(to);
+        var tag = (j && (j.tag_name || j.name)) || '';
+        if (tag) { if (modVer) modVer.textContent = '当前版本：内置 · 远端 ' + tag; finish('远端最新：' + tag); }
+        else finish('镜像返回的内容无法识别。');
+      }).catch(function () { clearTimeout(to); finish('检查失败（离线或镜像不可用）。'); });
+    } catch (e) { clearTimeout(to); finish('检查失败：' + e); }
+  });
+  var nameIn = $('labName'), nameSave = $('labNameSave');
+  if (nameIn && nameSave) {
+    nameIn.addEventListener('input', function () { nameDirty = true; });
+    nameSave.addEventListener('click', function () {
+      var v = cleanName(nameIn.value);
+      nameIn.value = v;
+      if (!v) {
+        nameSave.textContent = '名字不能为空';
+        setTimeout(function () { nameSave.textContent = '保 存'; }, 1400);
+        return;
+      }
+      setName(v);
+      nameDirty = true; namePending = v;
+      if (resState && typeof resState === 'object') resState.name = v;
+      if (window.labWzmPost) window.labWzmPost({ a: 'name', v: v });
+      nameSave.textContent = '已保存';
+      nameSave.disabled = true;
+      setTimeout(function () {
+        nameSave.textContent = '保 存';
+        nameSave.disabled = false;
+      }, 1400);
+    });
+  }
+
+  /* 开始游戏：就绪后才出现，点下去交给原版 finish() */
+  var startBtn = $('labStart');
+  if (startBtn) startBtn.addEventListener('click', function () {
+    if (startBtn.disabled) return;
+    if (typeof window.labStart !== 'function') return;
+    startBtn.disabled = true;
+    window.labStart();
+  });
+
+  /* 背景视频：打开页面就静音播放（藏在遮罩后），可播即淡入 */
+  var v = $('bgv');
+  if (v) {
+    var show = function () { v.classList.add('is-on'); };
+    if (v.readyState >= 2) show();
+    v.addEventListener('loadeddata', show);
+    v.addEventListener('canplay', show);
+    v.addEventListener('playing', show);
+    var vp = function () { var r = v.play && v.play(); if (r && r.catch) r.catch(function () {}); };
+    vp();
+    document.addEventListener('pointerdown', vp, { capture: true });
+  }
+
+  /* 背景音乐：进页面立刻播，被拦就等第一次触摸补播 */
+  var bgm = $('bgm');
+  if (bgm) {
+    bgm.volume = 0.45;
+    var mp = function () { var r = bgm.play && bgm.play(); if (r && r.catch) r.catch(function () {}); };
+    mp();
+    document.addEventListener('pointerdown', mp, { capture: true });
+  }
+})();
+</script>
+</body>
+</html>

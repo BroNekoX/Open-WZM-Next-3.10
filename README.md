@@ -1,182 +1,163 @@
-# Open-WZM-Next-3.10
+# WZM 3.10 Next · 离线魔改工程
 
-面向 **Call of Duty: Warzone Mobile 3.10** 的个人离线工具链与静态分析笔记。
-仓库里只有作者自己写的脚本、文档，以及针对**自己那份游戏安装包**跑出来的地址与统计结果。
+《使命召唤：战区手游》3.10 国内版（`com.activision.callofduty.wzm310x`）的离线/单机改造包：
+本地大逃杀与多人对局、人机、画质与规则设置、经典地图、局域网联机、战斗增益。
 
-本项目使用Deepseek v4.1 flash 1017辅助
+- **当前状态**：对外 `v6.7`（2026-12-17，v6.6.3 开发线定版）—— 包、大小、sha256 见 [`VERSION.md`](VERSION.md) 与 [`dist/MANIFEST.md`](dist/MANIFEST.md)
+- **动手前必读**：[`AGENTS.md`](AGENTS.md)（强制规则）→ [`docs/STRUCTURE.md`](docs/STRUCTURE.md)（目录职责）→ [`docs/BUILD-CLEAN.md`](docs/BUILD-CLEAN.md)（拼装原理）
 
-> **先说清楚**
-> 本仓库**不是游戏，也不包含任何游戏内容**：没有 APK / OBB / 资源包，没有 `libgame.so`，
-> 没有签名密钥，也没有任何下载地址。它不能单独运行，必须配合你自己合法拥有的游戏副本。
-> 请在本机离线使用，不要用于线上对局、商业用途或二次分发。
+## 1. 三条命令
 
----
+```bash
+python tools/check.py                      # 门禁：必须 RESULT PASS，失败不许出包
+python tools/pack.py v6.7                  # 出包 -> dist/internal/v6.7.apks
+python tools/pack.py v6.7 --release        # 对外包 -> dist/release/v6.7/
+python tools/dev.py run                    # Lua 热更（约 1 分钟，不重装、不出包）
+```
 
-## 1. 它是什么 / 不是什么
+## 2. 工作原理
 
-| 是 | 不是 |
-| --- | --- |
-| 一套可复现的构建与校验脚本（Python + Node + JDK） | 游戏本体或拆分包 |
-| 注入脚本的锚定补丁、启动页、调试通道说明 | 破解版、去校验版、联机版 |
-| 引擎静态分析产物（函数边界、字符串交叉引用） | 任何可执行代码或游戏资源 |
-| 一台已连设备上的本地排障 CLI | 绕过服务器授权或修改线上数据的工具 |
+载体是官方 `.apks`（5 个 split：`base / arm / asset / en / xx`）。**只有两个文件会被改**：
 
-## 2. 功能面（全部在本机离线生效）
+| 改什么 | 在哪 | 怎么改 |
+|---|---|---|
+| harness（其实是 JS 文本） | `arm.apk` → `lib/arm64-v8a/liblab.startup.so` | 基线 harness 里做四种**受控**改动（见 §3） |
+| 启动页 | `base.apk` → `assets/bootstrap/index.html` | 用 `src/web/index.html` 替换后重签 |
 
-- **应用名**：桌面显示 `WZM3.10 Next`（重建 `resources.arsc` 字符串池，资源 id 不变）。
-- **启动页**：自写的静态页（`assets/index_v31.html`），不联网、不加载远端资源。
-- **本地对局配置**：模式 / 地图 / 队伍规模 / 人机难度，只写本机存档。
-- **中文语言包**：调用游戏自带语言包的切换接口。
-- **运行时诊断通道**：平时完全不写盘，收到命令才写一次 `out.json`，不挂在启动路径上。
-- **贴图档位与线程调度**：默认**不修改**引擎配置；只有在显式开启时才动。
-- **本地对局页用引擎原生页当底**（4.3）：`MenuBuilder.BuildRegisteredType('mobilegmsmenu', {})`
-  自带原生背景 / 返回按钮 / 标题，自绘灰底与自绘返回全部删除；做法见 `docs/native-page-4.3.md`。
-- **人机分配**：主机固定在我方（`BotTeams.Friendly`），我方人机 `teamSize-1`、
-  对面 `BotTeams.Enemy` 满编 `teamSize`，避免出现 4v6 / 6v4 的错位。
+`asset / en / xx` 以及 `base.apk` 的其它条目逐字节搬运，所以能覆盖安装、保留玩家数据。
+
+基线 harness（从 `abi/baseline.json` 指向的包里的 arm split 解出来）自带 CModule 闸门：
+它门控 libgame 的 `lua_pcall`（`+0x47ded18`），把 UI 引导体推进引擎的 Lua VM，并注册菜单。
+稳态只调 VM 里已经编译好的 `__labPump`，不再反复推源码。
+
+**受控改动只有四处**（`tools/clean_base.py` 的 `assemble_harness`，纯函数，check 与出包共用）：
+
+1. `const defaultLua="…"` —— 引导体（`src/lua/lab_boot.lua`）；
+2. `const LAB_PAGE_LUA="…"` —— 页面（`src/lua/lab_page.lua` + 五个 `part_*.lua` 拼接）；
+3. GFX 白名单追加 —— 设置页要存的键（数值 `k` + 字符串序号 `i_k`）；
+4. `/* GENERATED:<name>:begin|end */` 标记块 —— `src/js/*.js` 拼进泵的消息分派。
+
+除这四处，产物与基线 harness **逐字节一致**（`check` 的「受控区域还原」项就是证明它）。
 
 ## 3. 目录
 
 ```
-work/
-  build.py            以「上一版正式 .apks」为基线，只换 arm split 里的 harness（推荐）
-  make_d42.py         注入脚本生成器：一次解析、稳态只 pcall 的注入体 + 页面源码 + 原生页
-  lab.py              设备 CLI：status / log / send / lua / texture / install / launch …
-  map_pcs.py          回溯 PC → 函数表映射（配合 pass/dispatch 采样定位热点）
-  find_writer.py      ADRP+STR 扫描：谁在写某个全局地址（例如 Lua 状态/全局表）
-  find_newstate.py    LuaJIT 簇探测：找 lua_newstate / 状态取值函数
-  perf.sh             GPU busy + 逐线程 CPU 采样（只读 /proc 与 kgsl）
-  probe.sh            单次运行时探针：读一段 JS 回来
-  lab_patch.py        补丁驱动：跑 patch_*.py 后过一遍 node --check
-  patch_v22.py        旧版注入脚本的锚定补丁链（每条编辑都带断言）
-  patch_v31.py        3.1 的「流送 dvar 回退」补丁：两个 dvar 只读不写
-  verify_build.py     拆分包体检：包名 / 版本 / 签名 / 包内地图 / 锚点迁移率
-  elf.py axml.py      ELF 与二进制 AndroidManifest 解析（纯 Python，无第三方依赖）
-  anchors.json/.md    hook 锚点表（地址 + 首指令校验字）
-  probe/sched_state.js  线程表探针：名字 / nice / 允许 CPU 列表（只读）
-  tools/              逆向与比对小工具
-    ehframe.py          .eh_frame_hdr → 函数边界表
-    strxref.py          ADRP+ADD 扫描 → 字符串交叉引用
-    xrefs.py            BL 立即数扫描 → 直接调用者
-    names.py            按字符串给函数命名（capstone）
-    report.py           汇总成分析报告
-    jsdiff.py           JS 字符级差异（定位改动，不整文件刷屏）
-    splitdiff.py        split APK 逐条目比对（容忍改名）
-    apksdiff.py         .apks 两级差异
-    xentry.py           从 zip 里取单个条目
-    lua_check.py        Lua 结构检查（括号 / 块 / 越界 return）
-    lua_extract.py      从注入脚本里抽出内嵌 Lua 再交给 lua_check
-    apkinfo.py          单包信息
-    label.py            改应用名：重建 resources.arsc 的字符串池（自带 aapt2 自检）
-  analysis/           静态分析产物与笔记（见第 7 节）
-assets/index_v31.html 启动页
-docs/                 版本说明
-  native-page-4.3.md      用引擎注册页当底（原生返回 + 标题 + 背景）的完整做法
-  optimization-status.md  性能现状：Vulkan 命令计数、A/B 数据、已排除的路线、下一步
+wzm/
+├── AGENTS.md               给 AI / 开发者的强制规则（改代码前必读）
+├── README.md               本文件
+├── VERSION.md              当前版本、所有包的位置、怎么打一个
+├── CHANGELOG.md            每次改动「改了什么、为什么、怎么验证的」
+├── src/                    唯一可编辑源
+│   ├── lua/                引导体（状态机）+ 页面（菜单）
+│   ├── js/                 拼进 harness 的 GENERATED 块（原生 hook / 修改器）
+│   ├── web/                启动页 index.html
+│   └── native/             CModule 的 C 源码与 ABI 记录（11 段已接入，见该目录 README）
+├── tools/                  可执行工具（见 tools/README.md；第三方二进制在 tools/bin/）
+├── tests/                  离线检查：Lua 契约、ABI 偏移、clean_base 纯函数单测
+├── abi/                    机器契约：3.10-cn.json（偏移/原型），baseline.json（打包基线指针）
+├── dist/                   成品包：release/（对外）、internal/（迭代）、keys/（签名）
+├── unpacked/               解包产物：splits/、harness/、baseline-5.0.0-Beta8/、reference/
+├── reverse/                逆向成果：findings/、data/、crashes/、tools/、inbox/
+├── ref/                    只读素材：libs/（libgame.so 等）、openwzm/（函数边界与交叉引用表）、thirdparty/
+├── work/                   可再生产物：tmp/（缓存、dry-run 输出），删了能重建
+├── docs/                   工程文档：架构、拼装、踩坑、决策、门禁
+└── archive/                历史只读：旧文档、旧版本素材、旧工作台、模板线
 ```
 
-## 4. 复现前提（需自备，仓库不提供）
+每个目录的职责与「什么东西不许放这里」见 [`docs/STRUCTURE.md`](docs/STRUCTURE.md)。
+路径常量集中在 [`tools/paths.py`](tools/paths.py)：**搬家只改这一个文件**。
 
-1. 你自己合法获得的 **3.10 拆分包**：`base.apk`、`config.arm64_v8a`（含 `libgame.so`）、`asset_pack`、`config.en`、`config.xxhdpi`。
-2. Python 3.10+、Node 18+（做 `node --check`）、JDK 17+（apksigner 用）。
-3. Android build-tools 的 `apksigner.jar` 与 `zipalign`（`WZM_BUILD_TOOLS` 指向其目录）。
-4. 一个属于你自己的签名密钥：`WZM_KS` / `WZM_KS_PASS` / `WZM_KS_ALIAS`。
-5. 一台开了 USB 调试的设备（可选，用于装机与排障）。
+## 4. 两个开发循环（选对循环，别每次都出 2.1 GB 的包）
 
-## 5. 快速开始
+| 改了什么 | 命令 | 耗时 | 怎么生效 |
+|---|---|---|---|
+| Lua（菜单、状态机、人机、规则、配装） | `python tools/dev.py run` | 约 1 分钟 | 推到 `dev_body.lua` / `dev_page.lua`，重启即生效 |
+| JS 块（`src/js/*.js`） | `python tools/pack.py --splits-only` + `python tools/dev.py install` | 约 3 分钟 | 重签 `unpacked/splits/arm.apk` 后覆盖安装 |
+| 启动页（`src/web/index.html`） | `python tools/clean_base.py page` + `python tools/pack.py --splits-only` + `install` | 约 3 分钟 | 换 base.apk 里的页面并重签 |
+| 对外发布 | `python tools/pack.py <ver> --release` | 约 1 分钟 | 写 `dist/release/<ver>/` |
 
-```bash
-# 0) 准备输入
-#    release/v4.1/WZM3.10-Next-CN-v4.1b.apks   上一版正式包（唯一基线）
-#    work/tools/platform-tools/adb.exe         adb（或改 lab.py 里的 ADB）
+热更原理：harness 启动时若发现 `/sdcard/Android/media/<pkg>/dev_body.lua` / `dev_page.lua`
+存在，就用文件内容代替内联的引导体与页面。发布包不带这两个文件，走的是同一条内联路径。
+**出包回归前必须 `python tools/dev.py clean`**，否则测的不是你要发的那个包。
 
-# 1) 生成/更新注入脚本（需要你自己的 src/d41/lab_startup.js 与 src/d41/lab_modeselect.lua 作为输入；
-#    仓库不附带注入体成品，只提供生成器）
-python work/make_d42.py           # 生成 src/d42/lab_startup.js + 内嵌页面
-node --check src/d42/lab_startup.js
+## 5. 校验（`python tools/check.py`，出包前必过）
 
-# 2) 打包（其它 split 逐字节搬运，只重签 arm）
-WZM_KS=release/your.keystore WZM_KS_PASS=*** \
-  python work/build.py release/v4.1/WZM3.10-Next-CN-v4.1b.apks work/cn/lab_startup.js work/out/next.apks
+| 检查 | 抓什么 |
+|---|---|
+| 拼装校验 | 基线身份、JS/Lua 语法、受控区域还原、幂等、单次嵌入、labfix/fps 守卫、泵闸门计数、块配对 |
+| Lua 契约 | Lua 编译失败；我们读了却没人 rawset 的 `_G` 符号（含基线 harness 与 `src/js` 的写入） |
+| ABI 偏移 | libgame 换了、偏移没对齐、`sig` 首字不匹配 |
+| split 缓存 | `unpacked/splits` 不是从当前基线摊出来的（出包会混底包） |
+| Python 单测 | 拼装纯函数的回归（夹具是合成基线，不读 2.1 GB 包） |
 
-# 3) 装机（就地升级，保留数据）
-python work/lab.py install work/out/next.apks
+## 6. 版本与产物
 
-# 4) 排障
-python work/lab.py status        # 读一次 out.json
-python work/lab.py log 200       # 事件日志尾巴
-python work/lab.py send work/probe/sched_state.js
-bash work/perf.sh 8              # GPU busy + 逐线程 CPU
-```
+| 类型 | 位置 | 说明 |
+|---|---|---|
+| 对外发布 | `dist/release/<ver>/` | 发出去的包，**不要删** |
+| 内部迭代 | `dist/internal/<ver>.apks` | 只自己装，不发 |
+| 打包基线 | `abi/baseline.json` → `dist/release/v5.0.0-Beta8/…` | **唯一**基线来源，不许按目录名猜「最新」 |
+| 装机源 | `unpacked/splits/` | 5 个 split，`arm.apk` 是构建输出；`dev.py install` 用它 |
 
-## 6. 包体检
+出包规则：基线只认 `abi/baseline.json`；产物里只有 `liblab.startup.so` 会变；
+`base.apk` 只在换过启动页时变；`pack.py` 打完会把产物里的 harness 读回来核对 sha256。
 
-```bash
-python work/verify_build.py <拆分包目录 | *.apks | *.xapk>
-```
+## 7. 逆向资料
 
-输出 `work/verify_<tag>.md`：包名与 versionCode、每个 split 的签名来源、
-`libgame.so` 的 buildinf、包内可离线地图、以及 43 个 `.text` 锚点在目标版本上的迁移率。
+- 结论与证据：[`reverse/`](reverse/)（`findings/` 结论、`data/` 表与导出、`crashes/` 崩溃报告、`inbox/` 待归档）
+- 机器可读偏移：`abi/3.10-cn.json`（校验器核对），人类说明在 `reverse/findings/`
+- **证据等级必须标**：`static`（反汇编确认）/ `runtime`（设备上验证过）/ `hypothesis`（推断，**不许进正式逻辑**）
+- 换游戏版本先核对 `ref/libs/libgame.so` 的 sha256，再谈偏移
 
-## 7. 逆向部分
+## 8. 排错
 
-**方法**（全部只用公开工具，可复现）：
+设备没有 root，可用的观察口都在 `/sdcard/Android/media/<pkg>/`：
 
-1. `.eh_frame_hdr` 的二分搜索表给出 FDE 边界 → 反推函数起止，绕开 `.symtab` 被剥离的问题；
-2. 线性扫描 `BL` 立即数得到直接调用关系（不依赖符号）；
-3. 解析 `ADRP+ADD` 配对，把 `.rodata` 字符串关联到所属函数，用关键字反查可疑函数；
-4. 关键函数用 capstone 反汇编后人工读，配合锚点表做版本迁移。
+| 文件 | 用途 |
+|---|---|
+| `boot.txt` | harness 脚本是否起来 |
+| `state.json` | 最后一次桥结果、`booted`、`dev`、`ver`、渲染档位 |
+| `cmd.json` → `out.json` | 命令通道（进程 ≥120 s 且 `debug.wzm.cmd` 变化才触发） |
+| `crash-ctx.json` | 引擎报错瞬间的现场：错误文本、调用者、引擎栈、最后 24 条事件 |
+| `dev_body.lua` / `dev_page.lua` | 开发热更文件；存在就覆盖内联源码，发布包不带 |
+| `local-settings.json` | 设置落盘（`i_<key>` 是字符串档的序号） |
 
-**产物**（`work/analysis/`）：
+闪退先跑 `python tools/crash.py`：它把 tombstone、`crash-ctx.json`、最后 30 条事件和
+`state.json` 拼成报告写到 `reverse/crashes/reports/`，并把崩溃地址符号化到函数
+（带函数内偏移与引用字符串）。查任意地址：`python tools/crash.py addr 0x25f67a0`。
+玩家侧导出日志：设置 → 高级 → 导出日志 → `Download/WZM-logs.txt`（丢进 `reverse/crashes/logs/`）。
 
-| 文件 | 内容 |
-| --- | --- |
-| `functions_310.csv` | 164,174 个函数：起始地址、长度 |
-| `string_xrefs_310.csv` | 6,092 条字符串交叉引用：字符串地址、所属函数 |
-| `libgame310-reverse.md` | 工具链、锚点映射、渲染/bot/Lua 区域索引 |
-| `README.md` | 静态分析笔记（画质档位、渲染器结构、dvar 落点） |
-| `libgame_310.symbols` + `ida_apply_symbols.py` / `ghidra_apply_symbols.py` | 已恢复符号，导入 IDA/Ghidra |
-| `anchors.md` / `anchors.json` | 注入脚本实际 hook 的锚点全表 |
-| `js_v30_v31.md` / `js_v31_revert.md` | 注入脚本两版的字符级差异（含 3.1 的回退依据） |
-| `lab-harness-map.md` / `v16-observability.md` / `cdni-download.md` / `map_scan.txt` | 通道设计、CDNI 观察、包内地图清单 |
+常见故障根因见 [`docs/PITFALLS.md`](docs/PITFALLS.md)。
 
-**没有随仓库分发的东西**：原始 `libgame.so`、反汇编清单（`.asm`）、资源包、注入脚本成品。
-前两类涉及游戏代码，请用你自己的副本跑上面的工具现场生成；成品脚本请用补丁脚本重建。
+## 9. 回归清单（出包前由人确认）
 
-**注意**：表里的地址只对 **3.10（changelist 19854920）** 有效，换了版本必须重跑，锚点会漂移。
+1. 冷启动 90 s 内进大厅；
+2. 多人图各开一局，能进图 / 开火 / 退出；
+3. 重生岛、佛丹斯克能进图（未下载给提示，不卡死）；
+4. BR 配方生效（人数、护甲、雷达与所选一致）；
+5. 改配装 → 进图 → 回大厅，一致且不闪退；
+6. 改画质 → 重启，设置还在（含渲染倍率）；
+7. 连续游玩 30 分钟不闪退、不卡死；
+8. 中途退出再开一局，无残留「正在寻找 N 名玩家」；
+9. 起图失败一次后按钮可再点，不会连开两局；
+10. 经典地图装好之后重进游戏，仍显示「已安装」并出现在多人地图列表。
 
-## 8. 更新记录（4.x）
+## 10. 纪律
 
-| 版本 | 内容 |
-| --- | --- |
-| 4.1b | 基线正式包：注入体每次 UI VM 返回都重推 47 KB，稳定但开销大 |
-| 4.2 | 注入改成「解析一次 + 稳态 pcall」；页面源码内联进 VM；崩溃日志独立窗口；配装持久化按路径深度还原 |
-| 4.3 | 本地对局页改用引擎原生页（自带返回/标题/背景）；人机分配修正（我方 teamSize-1 / 对面 teamSize）；诊断钩子默认全关（实测整机 CPU 179→125~138 ticks/s） |
+1. **一次只改一处**，构建、校验、说明清楚，再改下一处。
+2. **不手改生成物**：`unpacked/splits/*.apk`、`unpacked/harness/*.js`、`work/tmp/*` 都是产物。
+3. **不镜像引擎自己的数据**（配装就是例子）。
+4. **热路径不写 FUSE**（`/sdcard`），日志只在状态变化时写。
+5. **不加防御性闸门**：在唯一正确的时机写一次；构建期校验必须有（`tools/check.py`）。
+6. **不删玩家数据**；删 `dist/` 里的包、装卸载 APK 都要人明确要求。
 
-性能侧的实测结论（GPU 是瓶颈、VRS 驱动不支持、shader 不在资源包里）见 `docs/optimization-status.md`。
+---
 
-## 9. 已知限制
+## 11. 开源说明 / 许可
 
-- 表与锚点是静态产物，不保证跨版本可用；`verify_build.py` 会给迁移率。
-- 只做本机离线；CDN/资源下载依赖游戏自身的逻辑，仓库不提供绕过。
-- 8 GB 机型长时间对局内存吃紧，CLI 里保留了纹理档位与清理入口。
-- 反汇编与分析是人工阅读，不保证语义完整；没有反编译器时只到"结构 + 交叉引用"。
-
-## 10. 法律与免责
-
-1. **非官方**：本项目与 Activision Publishing, Inc.、Raven Software、Treyarch、网易及其关联公司
-   没有任何关系，未获其授权、认可或支持。所有商标、游戏名称、引擎与技术归各自权利人所有。
-2. **不含版权内容**：仓库仅包含作者原创的脚本与文档，以及针对特定二进制偏移的事实性数据
-   （函数起止地址、字符串交叉引用、符号名）。这些数据不含游戏代码或资源，且随版本失效，
-   需由使用者用自己的副本重新生成。
-3. **用途限制**：仅限在你自己合法拥有的游戏副本上做本机离线研究、备份与排障。
-   禁止用于商业用途、二次分发、线上对局，禁止用于绕过付费内容或服务器校验。
-4. **风险自负**：修改安装包可能导致存档损坏、设备异常或账号被平台处罚。作者不承担任何责任，
-   不提供任何明示或默示担保；使用即表示你接受这一条。
-5. **地区差异**：不同司法辖区对逆向工程与软件修改的规定不同。若你所在地区不允许，请勿使用。
-6. **移除承诺**：若权利人认为本仓库某部分不妥，请通过 Issue 说明，核实后立即删除相关内容。
-
-## 10. 许可与致谢
-
-- 脚本与文档：MIT（见 `LICENSE`）。游戏相关内容不在本许可范围内。
-- 分析数据（CSV / 符号表）：按"现状"提供，仅作研究记录。
-- 致谢：Frida（gadget 运行时）、LLVM / capstone（反汇编）、Android build-tools（签名与对齐）。
+- 本仓库沿用根目录 `LICENSE` 的 MIT 许可。**不含**游戏本体、APK、`libgame.so`、资源包或签名密钥。
+- 2026-12-18 起，当前 v6.8-dev 的源码（`src/` Lua/JS/CModule/启动页）、拼装与校验工具
+  （`tools/`）、单测（`tests/`）、ABI（`abi/`）、工程文档（`docs/`）和 `CHANGELOG.md` 已并入。
+- 上一代 v4.3 的 README 在 [`docs/README-v4.3.md`](docs/README-v4.3.md)；历史 `work/` 与
+  `assets/index_v31.html` 保留作参考。当前 `src/` 的构建入口见 `tools/check.py` / `tools/pack.py`。
+- 使用前需要自备合法拥有的 3.10 拆分包与签名输入；请仅作本机离线研究，见原 README 的免责声明。

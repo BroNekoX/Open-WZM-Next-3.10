@@ -1,0 +1,5 @@
+{
+ "apks": "dist/release/v5.0.0-Beta8/WZM3.10-Next-v5.0.0-Beta8.apks",
+ "app": "5.0.0-Beta8",
+ "note": "唯一正式基线（v5.0.0-Beta8）。harness 与五个 split 原样沿用，只有 base.apk 的启动页由 tools/clean_base.py page 替换。换基线只改这里，并同步 clean_base.py 的 BASE_HARNESS_SHA256 / BASE_HARNESS_BYTES。"
+}

@@ -1,0 +1,901 @@
+{
+  "schema": 1,
+  "package": "com.activision.callofduty.wzm310x",
+  "game_version": "3.10 CN",
+  "libgame": {
+    "path": "ref/libs/libgame.so",
+    "sha256": "1f2ec35caf19b95edcda944754537c2c4876351b7755100af56fe4333e17986f",
+    "bytes": 91196224
+  },
+  "evidence_levels": {
+    "static": "capstone 反汇编确认",
+    "runtime": "设备现场验证",
+    "hypothesis": "推断，未验证"
+  },
+  "symbols": [
+    {
+      "name": "lua_gettop",
+      "offset": "0x47d9c6c",
+      "kind": "func",
+      "proto": "int lua_State*"
+    },
+    {
+      "name": "lua_settop",
+      "offset": "0x47d9c7c",
+      "kind": "func",
+      "proto": "void lua_State*, int"
+    },
+    {
+      "name": "lua_getfield",
+      "offset": "0x47dd3f4",
+      "kind": "func",
+      "proto": "void lua_State*, int, const char*"
+    },
+    {
+      "name": "lua_pushstring",
+      "offset": "0x47dcb60",
+      "kind": "func",
+      "proto": "void lua_State*, const char*"
+    },
+    {
+      "name": "lua_tostring",
+      "offset": "0x47dbd60",
+      "kind": "func",
+      "proto": "const char* lua_State*, int"
+    },
+    {
+      "name": "lua_pcall",
+      "offset": "0x47ded18",
+      "kind": "func",
+      "proto": "int lua_State*, int, int, int",
+      "note": "泵门控点：CModule replaceFast"
+    },
+    {
+      "name": "ui_vm_slot",
+      "offset": "0xb7e0958",
+      "kind": "data",
+      "note": "UI Lua VM 指针槽"
+    },
+    {
+      "name": "pool_alloc",
+      "offset": "0x259afc4",
+      "kind": "func",
+      "sig": "0xd10183ff"
+    },
+    {
+      "name": "pool_free",
+      "offset": "0x259b634",
+      "kind": "func",
+      "sig": "0xd10143ff"
+    },
+    {
+      "name": "pool_resize",
+      "offset": "0x259ba18",
+      "kind": "func",
+      "sig": "0xd101c3ff"
+    },
+    {
+      "name": "string_caller",
+      "offset": "0x2595250",
+      "kind": "func",
+      "note": "紧凑字符串分配调用者，用于识别字符串池路径"
+    },
+    {
+      "name": "damage_entry",
+      "offset": "0x40a4a90",
+      "kind": "func",
+      "sig": "0xd10683ff",
+      "proto": "x0 受击者 / x2 攻击者 / x5 伤害"
+    },
+    {
+      "name": "snd_alias_to_voice",
+      "offset": "0x250b2f0",
+      "kind": "func",
+      "sig": "0xd104c3ff",
+      "proto": "int alias_block*, u64 x1",
+      "note": "alias 参数块 -> voice 的唯一收口；正本在 reverse/findings/research/snd-deep.md §6。运行时替换为 CModule 函数可只跳过命中/击杀候选（2026-12-15 真机验证）"
+    },
+    {
+      "name": "obit_notify_2",
+      "offset": "0x1caa2b8",
+      "kind": "func",
+      "sig": "0xd10243ff",
+      "proto": "x1 攻击者 clientNum / x2 受击者 clientNum",
+      "note": "击杀通知类；x1=0 时触发本地击杀音（2026-12-15 真机验证）"
+    },
+    {
+      "name": "obit_notify_4",
+      "offset": "0x1cab868",
+      "kind": "func",
+      "sig": "0xd10183ff",
+      "proto": "x1 攻击者 clientNum / x2 受击者 clientNum",
+      "note": "击杀通知类；x1=0 时触发本地击杀音（2026-12-15 真机验证）"
+    },
+    {
+      "name": "teleport_routine",
+      "offset": "0x407ff18",
+      "kind": "func",
+      "sig": "0xa9bd7bfd"
+    },
+    {
+      "name": "scene_gate",
+      "offset": "0x134febc",
+      "kind": "func"
+    },
+    {
+      "name": "customization_guard",
+      "offset": "0x12ee484",
+      "kind": "code",
+      "sig": "0x14000002",
+      "alts": [
+        "0xb5000053"
+      ],
+      "note": "两条指令的补丁点，允许两种原始序列"
+    },
+    {
+      "name": "cg",
+      "offset": "0xe9b48d8",
+      "kind": "data",
+      "note": "+0x107a70 本地玩家坐标"
+    },
+    {
+      "name": "entity_array",
+      "offset": "0x56579d0",
+      "kind": "data",
+      "note": "stride 0x6d8；ps +0x168；clientNum +0x2c0"
+    },
+    {
+      "name": "party_get",
+      "offset": "0x118ca08",
+      "kind": "func"
+    },
+    {
+      "name": "party_init",
+      "offset": "0x119e908",
+      "kind": "func"
+    },
+    {
+      "name": "party_create_private",
+      "offset": "0x145c9f0",
+      "kind": "func"
+    },
+    {
+      "name": "party_flags",
+      "offset": "0x145c3ac",
+      "kind": "func"
+    },
+    {
+      "name": "party_max_players",
+      "offset": "0x5658b98",
+      "kind": "data",
+      "note": "+0x28 人数上限"
+    },
+    {
+      "name": "party_precreate",
+      "offset": "0x20e5690",
+      "kind": "func"
+    },
+    {
+      "name": "asset_load",
+      "offset": "0xf28f20",
+      "kind": "func",
+      "note": "loot 表别名改写点"
+    },
+    {
+      "name": "br_deploy_view",
+      "offset": "0x43f6ed4",
+      "kind": "func"
+    },
+    {
+      "name": "br_aircraft",
+      "offset": "0x4070b64",
+      "kind": "func"
+    },
+    {
+      "name": "br_teleport",
+      "offset": "0x40789c0",
+      "kind": "func"
+    },
+    {
+      "name": "br_squad_fixed",
+      "offset": "0x5657e08",
+      "kind": "data"
+    },
+    {
+      "name": "gfx_texture_tier",
+      "offset": "0x19e66fc",
+      "kind": "func"
+    },
+    {
+      "name": "gfx_preset",
+      "offset": "0x14e00a4",
+      "kind": "func"
+    },
+    {
+      "name": "gfx_renderer",
+      "offset": "0x5657488",
+      "kind": "data",
+      "note": "+0xc80/+0xc84 宽高；+0xe97c tier"
+    },
+    {
+      "name": "gfx_gpu_check",
+      "offset": "0x2854a30",
+      "kind": "func"
+    },
+    {
+      "name": "gfx_startup_check",
+      "offset": "0x19ea3d0",
+      "kind": "func"
+    },
+    {
+      "name": "gfx_download_check",
+      "offset": "0x15ab9ac",
+      "kind": "func"
+    },
+    {
+      "name": "dvar_bucket_table",
+      "offset": "0x626ccd8",
+      "kind": "data",
+      "note": "0x36fc 个 8 字节桶头；节点 +0x00 哈希 / +0x08 next / +0x10 u32 flags（脚本 dvar 0x00080100，即 +0x11=1、+0x12=8） / +0x14 层 / +0x15 类型 / +0x28,+0x38,+0x48 值（字符串时三个指针必须相等）。static：docs/reverse/BR-C-OFFSETS.md §1；docs/BR-INFIL-PORT.md §3"
+    },
+    {
+      "name": "dvar_node_count",
+      "offset": "0x62543a8",
+      "kind": "data",
+      "note": "u32 dvar 节点总数（static：0x143c9cc ldrsw x8,[x8,#0x3a8]）"
+    },
+    {
+      "name": "dvar_node_array",
+      "offset": "0x62543d0",
+      "kind": "data",
+      "note": "节点指针数组（static：0x143c9d4 add x0,x0,#0x3d0 / 0x143c9e0 ldr x24,[x23,x22,lsl#3]）"
+    },
+    {
+      "name": "dvar_init_word",
+      "offset": "0x6413140",
+      "kind": "data",
+      "note": "dvar 初始化字；+2 字节为标志：0x1440908 置 1，0x143cafc 置 0（static）。完整就绪还需 0x62543d0 数组头尾非空（0x1440944-0x14409a0 填充）"
+    },
+    {
+      "name": "dvar_script_string_get_or_register",
+      "offset": "0x1440590",
+      "kind": "func",
+      "proto": "void* (void* unused, uint64 hash, const char* def)",
+      "sig": "0xa9bc7bfd",
+      "note": "脚本字符串 dvar get-or-register：x0 未使用，x1=hash，x2=默认 C 串，返回引擎池节点。未注册时按 type=0x0a、flags=0x00080100 调 0x143de28（0x144064c-0x1440668）。static：docs/BR-INFIL-PORT.md §2"
+    },
+    {
+      "name": "dvar_script_string_set",
+      "offset": "0x143f1b0",
+      "kind": "func",
+      "proto": "void (void* node, const char* value, int flags)",
+      "sig": "0xa9bd7bfd",
+      "note": "脚本字符串 dvar 设值：x0=节点、x1=C 串、w2=flags（脚本设置路径 0x4787d04 传 1）；内部 0x143d68c→0x143b1a8。static：docs/BR-INFIL-PORT.md §2"
+    },
+    {
+      "name": "dvar_register_int",
+      "offset": "0x143e398",
+      "kind": "func",
+      "proto": "void* (uint64 hash, int value, int min, int max, int flags)",
+      "sig": "0x2a0103e8",
+      "note": "int dvar 注册/更新包装：x0=hash、w1=value、w2=min、w3=max、w4=flags；type=5，返回节点。脚本 int 路径 0x4787a24 用 flags=0x80100、min=0x80000000、max=0x7fffffff；x5 被覆盖，x6 进 +0x20（该路径未用）。static：docs/BR-INFIL-PORT.md §2"
+    },
+    {
+      "name": "dvar_set_int_raw",
+      "offset": "0x143e700",
+      "kind": "func",
+      "proto": "void (void* node, int value, int flags)",
+      "sig": "0xd10183ff",
+      "note": "int dvar 设值：x0=节点、w1=value、w2=flags（脚本设置路径 0x4787cd8 传 1）；内部 0x143b1a8。openwzm 符号 dvar_set_int_raw；static：docs/BR-INFIL-PORT.md §2"
+    },
+    {
+      "name": "path_nodes",
+      "offset": "0x5657f30",
+      "kind": "data",
+      "sig": "0x00000000",
+      "note": "G=*(这里)；G+8 count、G+0x10 array、stride 0xc8、origin +0x20。static：docs/reverse/BR-C-OFFSETS.md §2（文件里为全 0，bss/运行时填）"
+    },
+    {
+      "name": "pathnode_get",
+      "offset": "0x4727a70",
+      "kind": "func",
+      "sig": "0x90007988",
+      "note": "int index -> pathnode*；array + i*0xc8（static）"
+    },
+    {
+      "name": "pathnode_origin",
+      "offset": "0x47263c4",
+      "kind": "func",
+      "sig": "0xd10183ff",
+      "note": "(node, float out[3])；读 node+0x20/+0x24/+0x28（static）"
+    },
+    {
+      "name": "br_goal",
+      "offset": "0x2210f9c",
+      "kind": "func",
+      "sig": "0xd10243ff",
+      "note": "老外 brd_goal 的落点：入口 static（1 处 bl），参数语义老外侧"
+    },
+    {
+      "name": "br_clear",
+      "offset": "0x21e9e14",
+      "kind": "func",
+      "sig": "0xd10183ff",
+      "note": "老外 brd_clear 的落点：入口 static（4 处 bl），参数语义老外侧"
+    },
+    {
+      "name": "br_skill_set",
+      "offset": "0x21ef5d8",
+      "kind": "func",
+      "sig": "0xa9bd7bfd",
+      "note": "botsetdifficultysetting：(bot,name,value 字符串)；查项 0x21ef79c、strtod 0x550ec60、写 bot+0x6758（static）"
+    },
+    {
+      "name": "br_usercommand",
+      "offset": "0x21efd58",
+      "kind": "func",
+      "sig": "0xd105c3ff",
+      "note": "人形化层挂点：2 参、+0x6b0 取 bot、非 bot 立即返回（static）；每帧时序老外侧"
+    },
+    {
+      "name": "br_think",
+      "offset": "0x4070928",
+      "kind": "func",
+      "sig": "0xd10203ff",
+      "note": "死亡掉落挂点：1 参 clientNum，按 0x6d8 换算实体（static）"
+    },
+    {
+      "name": "circle_slot",
+      "offset": "0x56581f0",
+      "kind": "data",
+      "sig": "0x00000000",
+      "note": "*(*(这里)) = 圈对象；双解引用 static（0x435fc24 / 0x43f450c / 0x4362944），内容 runtime"
+    },
+    {
+      "name": "br_circle_a",
+      "offset": "0x4359fd4",
+      "kind": "func",
+      "sig": "0xd10143ff",
+      "note": "安全圈实现 A：4 参 (cg,w,w,out)；由 0x4359fbc 按 *(0xebe03e8)+0x28 bit0 选择（static）"
+    },
+    {
+      "name": "br_circle_b",
+      "offset": "0x435a108",
+      "kind": "func",
+      "sig": "0xd10203ff",
+      "note": "安全圈实现 B：同上（static）"
+    },
+    {
+      "name": "ga_onTouchEventNative",
+      "offset": "0x48a827c",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "jboolean (JNIEnv*, jobject, jlong handle, jobject MotionEvent)",
+      "note": "GameActivity JNI 原生入口：.rodata 0xeb908 的 JNINativeMethod 记录 name=onTouchEventNative、sig=(JLandroid/view/MotionEvent;)Z、fn=0x48a827c（static，按 24 字节记录逐条解开）。鼠标/触摸事件的唯一来路。docs/KBM-PORT.md §2"
+    },
+    {
+      "name": "ga_onKeyDownNative",
+      "offset": "0x48a82e0",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "jboolean (JNIEnv*, jobject, jlong handle, jobject KeyEvent)",
+      "note": "GameActivity JNI 原生入口：.rodata 0xeb950 记录 name=onKeyDownNative、sig=(JLandroid/view/KeyEvent;)Z（static）。键盘事件的来路，不许用猜的偏移。docs/KBM-PORT.md §2"
+    },
+    {
+      "name": "ga_onKeyUpNative",
+      "offset": "0x48a8338",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "jboolean (JNIEnv*, jobject, jlong handle, jobject KeyEvent)",
+      "note": "GameActivity JNI 原生入口：.rodata 0xeb998 记录 name=onKeyUpNative、sig 同 onKeyDownNative（static）。docs/KBM-PORT.md §2"
+    },
+    {
+      "name": "ga_onWindowFocusChangedNative",
+      "offset": "0x48a8058",
+      "kind": "func",
+      "sig": "0xb40000e2",
+      "proto": "void (JNIEnv*, jobject, jlong handle, jboolean hasFocus)",
+      "note": "GameActivity JNI 原生入口：.rodata 0x55ab3f8 的 JNINativeMethod 表 name=onWindowFocusChangedNative、sig=(JZ)V、fn=0x48a8058（static，docs/core-runtime.md §4.2）。KBM 失焦清输入状态用。"
+    },
+    {
+      "name": "ga_onSurfaceChangedNative",
+      "offset": "0x48a80e0",
+      "kind": "func",
+      "sig": "0xa9bd7bfd",
+      "proto": "void (JNIEnv*, jobject, jlong handle, jobject surface, jint format, jint w, jint h)",
+      "note": "GameActivity JNI 原生入口：.rodata 0xeb830 记录 name=onSurfaceChangedNative、sig=(JLandroid/view/Surface;III)V（static）。窗口尺寸来路（本轮 kbm 块不读它，留给菜单层）"
+    },
+    {
+      "name": "pad_state_copy",
+      "offset": "0x2afc904",
+      "kind": "func",
+      "sig": "0xb0015cc9",
+      "note": "控制器 poll 0x25f41c0 的第一条 bl 目标（0x25f41dc）；把 Paddleboat controller 0 的按钮/扳机/摇杆块从基址 0xd7ec748 搬一遍（static）。kbm.c 的合并基址 0xd7ec740 与它差 8：c+0x3c 按钮=asm+0x34、c+0x44 扳机=asm+0x3c、c+0x54 左摇杆=asm+0x4c。docs/KBM-PORT.md §2"
+    },
+    {
+      "name": "paddleboat_status",
+      "offset": "0x4893c38",
+      "kind": "func",
+      "sig": "0xa9bd7bfd",
+      "proto": "int (int deviceIndex)",
+      "note": "int f(int device)：入参 >7 返回 0，否则读 [[0x5674890]] + device*0x5a0 + 0x4cb8（static）。kbm.c 的 kbm_stat_enter 只在两个返回点放行：poll 0x25f41c0 里的 0x25f4244（bl 0x4891c68 veneer）与 IsControllerConnected 0x25f31fc 里的 0x25f321c（static）。"
+    },
+    {
+      "name": "pad_view_angles",
+      "offset": "0x20e2924",
+      "kind": "func",
+      "sig": "0xd102c3ff",
+      "proto": "void (int client)",
+      "note": "手柄转视角：cl=[[0x5657a00]+client*8]（0x20e2960-0x20e2968）；加密角在 cl+0x42c/+0x430/+0x434，键 [cl+0x132ec]，t=key^(u32)(cl+0x42c)、m=t*(t+2)、v=*(u32*)fa^m，冻结标记 [cl+0x50] 参与键递增（static，0x20e2a00-0x20e2be4）。kbm.c 的鼠标 1:1 视角挂在这里"
+    },
+    {
+      "name": "key_prompt_text",
+      "offset": "0x1f6e05c",
+      "kind": "func",
+      "sig": "0xd100c3ff",
+      "proto": "const char* (int ctx, int keynum)",
+      "note": "(int ctx, int keynum) -> char*，第二参上界 0xd9，内部查 0xba15980+keynum*8（static）。上游注释说它是按键->提示文字并替换返回值；C 侧只在 km.prompt!=0 时替换，默认 0。语义仍有 hypothesis 成分，见 docs/KBM-PORT.md §2.5。"
+    },
+    {
+      "name": "pad_poll",
+      "offset": "0x25f41c0",
+      "kind": "func",
+      "sig": "0xfc1b0fe8",
+      "proto": "void (void)",
+      "note": "控制器 poll（static，capstone 0x25f41c0-0x25f43c8）：入口无条件 bl 0x2afc904；0x25f4234 bl 0x4891c3c 判 Paddleboat 可用；0x25f4240 经 veneer 0x4891c68 取状态，只接受 1/2；之后才读 0x2afc210 摇杆、0x2afc16c 扳机、0x205b2e0/0x205d928 注入。4 个调用者 0xf4ea8c/0x144916c/0x2097bc4/0x43df79c 各自有前置判断。docs/KBM-PORT.md §9。"
+    },
+    {
+      "name": "paddleboat_status_veneer",
+      "offset": "0x4891c68",
+      "kind": "func",
+      "sig": "0x140007f4",
+      "proto": "int (int device)",
+      "note": "b #0x4893c38（一条 b，LR 保持调用者的返回地址），所以 0x4893c38 的 hook 看到的是 0x25f4244 / 0x25f321c（static）。"
+    },
+    {
+      "name": "is_controller_connected",
+      "offset": "0x25f31fc",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "int (int client)",
+      "note": "先 bl 0x4891c3c，再 bl 0x4891c68 取状态；sub #1 / cmp #2 / cset lo => 状态 1 或 2 算已连接（static）。kbm.c 的 kbm_stat_enter 识别返回点 0x25f321c。"
+    },
+    {
+      "name": "input_type",
+      "offset": "0x139eb70",
+      "kind": "func",
+      "sig": "0xd00215c8",
+      "proto": "int (int slot)",
+      "note": "触摸/手柄/待启用的输入类型（static）：[[0x5658898]] 分支后返回 2 / 1 / 4；kbm_type_leave 在 on 时把 controller 0 的回答改成 2。"
+    },
+    {
+      "name": "prompt_invalidate",
+      "offset": "0x1cb9630",
+      "kind": "func",
+      "sig": "0xa9bc7bfd",
+      "proto": "void (int client)",
+      "note": "按键提示重新解析（static 入口 + 上游 runtime 语义）：输入类型切换时游戏自己会调它；kbm_pad_leave 在 km.prompt 翻转时照同样方式调一次。"
+    },
+    {
+      "name": "prompt_phase_flag",
+      "offset": "0x5f81018",
+      "kind": "data",
+      "proto": "int",
+      "sig": "",
+      "note": "提示重新解析期间用的阶段标志（游戏里取值 0/1/2；调用前若不在 0/1 就临时置 1，调用后置 2）。static 地址 + 上游 runtime 用法。"
+    },
+    {
+      "name": "rendered_pitch",
+      "offset": "0xb82081c",
+      "kind": "data",
+      "proto": "float",
+      "sig": "",
+      "note": "渲染用的 pitch（度），kbm_look_leave 用它把鼠标增量钳在 ±85 以内（上游 runtime；本机 static 只确认 .bss 地址）。"
+    },
+    {
+      "name": "pad_state_struct",
+      "offset": "0xd7ec740",
+      "kind": "data",
+      "proto": "struct",
+      "sig": "",
+      "note": "引擎自己的 controller 0 状态块：+0x3c 当前按钮掩码、+0x40 上一帧掩码、+0x44/+0x48 扳机、+0x54/+0x58 左摇杆（static，0x2afc904/0x2afc210 逐条对上）。kbm_pad_leave 在这块上合并键鼠。"
+    },
+    {
+      "name": "present",
+      "offset": "0x2e15268",
+      "kind": "func",
+      "sig": "0xd10243ff",
+      "proto": "void (void)",
+      "note": "每帧 present（static，capstone 0x2e15268-0x2e15550）：入口 bl 0x25f2c8c(0x11) 加锁；0x2e152a0 取 renderer=*(img+0x5657488)；0x2e15350/0x2e15364 设 Swappy auto swap；0x2e1539c 读 renderer+0x39f bit3 决定直连 vkQueuePresentKHR 还是 SwappyVk；0x2e153c0 auto=0 时才按 1e9/fps 调 setSwapIntervalNS。docs/PERF-CMODULE.md。"
+    },
+    {
+      "name": "present_lock",
+      "offset": "0x25f2c8c",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "void (int)",
+      "note": "present 入口的引擎锁（参数 0x11），static。"
+    },
+    {
+      "name": "PreCacheGlyphs",
+      "offset": "0x1cd9e08",
+      "kind": "func",
+      "sig": "0xfc1c0fe8",
+      "proto": "int lua_State*",
+      "note": "引擎 Lua 原生 PreCacheGlyphs：static 反汇编首字 0xfc1c0fe8，入口 bl 0x47d9c6c(lua_gettop) 后 cmp w0,#3；字符串表 0x53d633=\"PreCacheGlyphs\"。上游 WZM-RC52 rt.c 同址确认在地图加载后约 3,500 个字形逐帧渲染是前 40 s 卡顿源，对局中跳过（返回 0 个 Lua 结果）由 src/js/glyph_skip.js 做。"
+    },
+    {
+      "name": "fps_target",
+      "offset": "0x567e3e4",
+      "kind": "data",
+      "note": "目标帧率槽（int），labfps 每帧写；present 的 manual 分支经 0x1444a90 读它（static）。"
+    },
+    {
+      "name": "dvar_auto_swap",
+      "offset": "0x5667ae8",
+      "kind": "data",
+      "note": "dvar 节点指针槽：Swappy auto swap interval；节点 +0x28 值 / +0x15 类型（static）。"
+    },
+    {
+      "name": "dvar_auto_pipe",
+      "offset": "0x5667af0",
+      "kind": "data",
+      "note": "dvar 节点指针槽：Swappy auto pipeline mode（static）。"
+    },
+    {
+      "name": "dvar_stats",
+      "offset": "0x5667af8",
+      "kind": "data",
+      "note": "dvar 节点指针槽：Swappy enableStats（static）。"
+    },
+    {
+      "name": "dvar_manual_fps",
+      "offset": "0x5667b18",
+      "kind": "data",
+      "note": "dvar 节点指针槽：present manual 分支优先读的目标 fps（static）。"
+    },
+    {
+      "name": "jsbridge_query",
+      "offset": "0x25f4af4",
+      "kind": "func",
+      "sig": "0xd101c3ff",
+      "proto": "void (JNIEnv*, jobject, jstring, jstring, jstring)",
+      "note": "JsBridge.query 原生方法；启动页资源页只接管 jt=='wzm' 的 state 查询，其余原样转发。static：otherwzm 202612150935 的 [bridgec]（work/tmp/otherwzm_js.js:3660-3662）；本机 libgame 首字 0xd101c3ff 逐字节对上。"
+    },
+    {
+      "name": "jsbridge_post",
+      "offset": "0x25f4470",
+      "kind": "func",
+      "sig": "0xa9bc7bfd",
+      "proto": "void (JNIEnv*, jobject, jstring, jstring)",
+      "note": "JsBridge.post 原生方法；wzm 命名空间排进 CModule 队列/closeWebView 记数，其余原样转发。static：otherwzm [bridgec] 同行；本机首字 0xa9bc7bfd。"
+    },
+    {
+      "name": "content_index_decode",
+      "offset": "0x158b328",
+      "kind": "func",
+      "sig": "0xa9ba7bfd",
+      "proto": "void * (void*, uint64, void*)",
+      "note": "游戏自己的内容索引解码器（shard_cache/abb52c86… → JSON）；启动页全部高清资源列表用它。static：otherwzm [alldl] adLists（work/tmp/otherwzm_js.js:4045-4057）；本机首字 0xa9ba7bfd。"
+    },
+    {
+      "name": "content_index_alloc_slot",
+      "offset": "0x6c19840",
+      "kind": "data",
+      "note": "内容索引解码器使用的输出分配器指针槽；解码期间临时换成 libc malloc 后恢复。static：otherwzm adLists 同行；本机 .bss（读不到初值）。"
+    },
+    {
+      "name": "content_index_free_slot",
+      "offset": "0x6c19848",
+      "kind": "data",
+      "note": "内容索引解码器使用的释放器指针槽；解码期间临时换成 libc free 后恢复。static：otherwzm adLists 同行；本机 .bss。"
+    },
+    {
+      "name": "lan_fullgame_join_check",
+      "offset": "0x145d304",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "int (party*)",
+      "note": "party 的加入者完整版检查（老外 LAN join reason 36 /「需要完成游戏才能获得此内容」）。lablanfix replace 为返回 0。static：otherwzm 202612150935 js:2948/3028；本机首字 0xa9be7bfd。"
+    },
+    {
+      "name": "party_remove_member",
+      "offset": "0x119bec8",
+      "kind": "func",
+      "sig": "0xa9bd7bfd",
+      "proto": "void (party*, int slot)",
+      "note": "party 移除成员：slot>=200 会 memset 写穿 xuid 映射。lablanfix 跳过越界槽位并修复 xuid 桶链空指针。static：otherwzm js:2980-3000；本机首字 0xa9bd7bfd。"
+    },
+    {
+      "name": "party_add_member_xuid",
+      "offset": "0x1246ecc",
+      "kind": "func",
+      "sig": "0xd10283ff",
+      "proto": "void (party*, ...)",
+      "note": "party 插入成员 xuid 节点；空闲链表头为空时读空指针。lablanfix 在入口把空头补成空环。static：otherwzm js:3014-3025；本机首字 0xd10283ff。"
+    },
+    {
+      "name": "lan_join_wait",
+      "offset": "0x200177c",
+      "kind": "func",
+      "sig": "0xa9bd7bfd",
+      "proto": "void (int localClient)",
+      "note": "LAN 加入者等待 online services state 25（离线永远没有 25）；lablanfix 按 otherwzm 202612170057 js:2843-2868 用 Interceptor.replace 跳过等待并跑 follow-up。static：本机 adat 函数起点 0x7c 字节，首字 0xa9bd7bfd。"
+    },
+    {
+      "name": "lan_join_followup",
+      "offset": "0x20017f8",
+      "kind": "func",
+      "sig": "0xa9ba7bfd",
+      "proto": "void (int localClient)",
+      "note": "join wait 跳过后的 follow-up 0x20017f8(lc)（second wait ≤5 s）。static：otherwzm js:2846,2858；本机首字 0xa9ba7bfd。"
+    },
+    {
+      "name": "lan_join_followup_pump",
+      "offset": "0x17f7a88",
+      "kind": "func",
+      "sig": "0xa9bd7bfd",
+      "proto": "void (int localClient)",
+      "note": "join wait 循环里的 pump 0x17f7a88(lc)。static：otherwzm js:2846,2860；本机首字 0xa9bd7bfd。"
+    },
+    {
+      "name": "lan_join_wait_tick",
+      "offset": "0x11bfdc0",
+      "kind": "func",
+      "sig": "0xa9ba7bfd",
+      "proto": "void (pointer)",
+      "note": "join wait 循环里的 tick 0x11bfdc0(b+0x5f7e4f0)。static：otherwzm js:2846,2860；本机首字 0xa9ba7bfd。"
+    },
+    {
+      "name": "lan_join_wait_state",
+      "offset": "0x17e3698",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "uint (int localClient)",
+      "note": "0x200177c 原循环的退出判据：内部用 0x1516404(0xd885388+lc*0xa8,25) 查 online state，只有它存在才返回 2，否则 0/1。static：decompiled FUN_0200177c 37486-37499 + FUN_017e3698 1106-1120。runtime 2026-12-18 失败后 lc0..2=1、lc3=2。"
+    },
+    {
+      "name": "lan_join_state_base",
+      "offset": "0x565bf40",
+      "kind": "data",
+      "sig": "0x00000000",
+      "note": "LAN 加入 state32 表的指针槽（运行时为 *(u64*)0x565bf40；每 controller 0xa8 stride，cnt 在 +120，states 在 +12 起）。static：otherwzm js:2851-2855；本机文件首字 0x00000000（指针槽）。"
+    },
+    {
+      "name": "lan_join_wait_flag",
+      "offset": "0xba6f57c",
+      "kind": "data",
+      "note": "join wait 第二段等待的标志字节数组 flag[lc]。BSS 无文件字节，不能设 sig。static：otherwzm js:2859-2861；本机 .bss。"
+    },
+    {
+      "name": "lan_join_wait_tick_arg",
+      "offset": "0x5f7e4f0",
+      "kind": "data",
+      "note": "join wait 循环给 0x11bfdc0 的指针参数。BSS 无文件字节，不能设 sig。static：otherwzm js:2860；本机 .bss。"
+    },
+    {
+      "name": "lan_partystate_reader_patch1",
+      "offset": "0x1248954",
+      "kind": "code",
+      "sig": "0x940c0fba",
+      "note": "party-state reader desync 补丁 1：原 4 字节 ba 0f 0c 94 → 1f 20 03 d5（nop）。otherwzm js:2870-2886；本机原字节完全一致。"
+    },
+    {
+      "name": "lan_partystate_reader_patch2",
+      "offset": "0x1248a84",
+      "kind": "code",
+      "sig": "0x940c0f6e",
+      "note": "party-state reader desync 补丁 2：原 4 字节 6e 0f 0c 94 → 1f 20 03 d5（nop）。otherwzm js:2870-2886；本机原字节完全一致。"
+    },
+    {
+      "name": "lan_partystate_reader_patch3",
+      "offset": "0x1248a8c",
+      "kind": "code",
+      "sig": "0x940c0f6c",
+      "note": "party-state reader desync 补丁 3：原 4 字节 6c 0f 0c 94 → e0 03 1f 2a（mov w0,wzr）。otherwzm js:2870-2886；本机原字节完全一致。"
+    },
+    {
+      "name": "lan_subscription_error_patch",
+      "offset": "0x1e82754",
+      "kind": "code",
+      "sig": "0x360001a0",
+      "note": "LUI model subscription 错误非致命：原 4 字节 a0 01 00 36（tbz w0,#0）→ 01 00 00 14（b 到 0x1e82758）。otherwzm js:2889-2901；本机原字节完全一致。"
+    },
+    {
+      "name": "lan_model_update_error_patch",
+      "offset": "0x1e93848",
+      "kind": "code",
+      "sig": "0x97f8397a",
+      "note": "LUI model update 错误非致命：12 字节补丁点（原 7a39f897e003192a9f6af897）→ Arm64Writer 写 mov x0,x19; mov w1,#-2; bl lua_settop(0x47d9c7c)。otherwzm js:2911-2922；本机原 12 字节完全一致。"
+    },
+    {
+      "name": "player_name_intern",
+      "offset": "0x143e508",
+      "kind": "func",
+      "sig": "0xaa0103e3",
+      "proto": "void* (uint64 hash, const char* name, int kind)",
+      "note": "引擎内部化字符串（w2=kind）；玩家名 dvar 也经它注册。labname 只改 x1：识别旧版 202612150935 已验证的两个玩家名 dvar hash，把名字换成 local-player.json 里的值。static：otherwzm 202612150935 [name]（wzm_android.js: name dvars registered）；本机首字 0xaa0103e3。"
+    },
+    {
+      "name": "player_name_format_page",
+      "offset": "0x531818",
+      "kind": "data",
+      "note": "引擎显示名格式串所在页；\"%s(%s/%s)\"（名字/ID/设备）实际从 +1（0x531819）开始（未对齐，ABI 只能登记页首）。labname 在自定义名字生效时把格式串 +2 字节置 0，只显示名字；未设置名字（NextUser）时不改。static：otherwzm 202612150935 nameFormat；本机 0x531819 处字符串逐字节对上。"
+    },
+    {
+      "name": "online_retry",
+      "offset": "0x17f5270",
+      "kind": "func",
+      "sig": "0xd10143ff",
+      "proto": "void (int ctl)",
+      "note": "Demonware 在线服务连接重试；没有外网时每帧调用会拆掉连接（每次最多 1 s 阻塞，菜单 1~7 fps）。laboffline [netretry] 前 2 次照常，之后写 state=5/mode=3 暂停，按 2/4/8... 分钟（上限 10 分钟）在非对局时放一次。static：otherwzm 202612150935 js:2270-2305 的签名 ff4301d1；本机首 8 字节 ff4301d1fd7b01a9 相同。"
+    },
+    {
+      "name": "online_retry_state",
+      "offset": "0x77c2fc0",
+      "kind": "data",
+      "note": "在线服务连接状态字（.bss，5=failed）。static：otherwzm 202612150935 [netretry] NR_ST。"
+    },
+    {
+      "name": "online_retry_mode",
+      "offset": "0x77c2fc4",
+      "kind": "data",
+      "note": "在线服务重试模式字（.bss，3=不再重试，1=允许一次）。static：otherwzm 202612150935 [netretry] NR_MODE。"
+    },
+    {
+      "name": "bdnet_pump",
+      "offset": "0x374ccb0",
+      "kind": "func",
+      "sig": "0xd10643ff",
+      "proto": "void (bdNet*)",
+      "note": "Demonware bdNet 状态机。外网发现失败 status=-2 后，下一次 PENDING 时把 +0x5574 两个发现开关清 0 即走引擎自己的 LAN 路径（无需伪造外网）。laboffline [bdlan] 用 CModule 观察/清位；status 在 +0x5ba0。static：otherwzm 202612150935 js:2306-2344；本机首 8 字节 ff4306d1fd7b14a9 相同。"
+    },
+    {
+      "name": "curl_easy_setopt",
+      "offset": "0x48df7a4",
+      "kind": "func",
+      "sig": "0xd10403ff",
+      "proto": "int (void* handle, int option, void* value)",
+      "note": "libgame 自带 curl。laboffline 在 2 s 后挂 Interceptor 记录 CURLOPT_URL(10002)，离线时把 prod/dev.cdni URL 改到 127.0.0.1 本机缓存应答。static：otherwzm 202612150935 [cdnioff] 同偏移；本机首 8 字节 ff0304d1fd7b0fa9 相同。"
+    },
+    {
+      "name": "curl_easy_init",
+      "offset": "0x48abcf8",
+      "kind": "func",
+      "sig": "0xd100c3ff",
+      "note": "libgame 自带 curl 句柄创建；现有 alldl.c / oldmap 下载复用。static：otherwzm [cdnioff] 的 c_init；本机首字不同文件内已用于 c_init 实际调用。"
+    },
+    {
+      "name": "curl_easy_perform",
+      "offset": "0x48abe0c",
+      "kind": "func",
+      "sig": "0xd10243ff",
+      "note": "libgame 自带 curl 请求执行；现有 alldl.c / oldmap 下载复用。static：otherwzm [cdnioff] 的 c_perform；本机首字与实际 alldl.c c_perform 相同。"
+    },
+    {
+      "name": "party_set_team",
+      "offset": "0x1246bf0",
+      "kind": "func",
+      "sig": "0xd10283ff",
+      "proto": "int (party*, int slot, int team)",
+      "note": "sideKeep 把主持 slot0 的 team 写回所选阵营。otherwzm 202612170057 js:4846；本机首字 0xd10283ff。Android 上 party_requestTeam 不进 console，故必须用此 setter。"
+    },
+    {
+      "name": "game_frame_tick",
+      "offset": "0x209f6f0",
+      "kind": "func",
+      "sig": "0xa9bf7bfd",
+      "note": "每帧函数；sideKeep 的 CModule 帧钩子挂这里，party team 被引擎周期刷新时拉回。otherwzm 202612170057 js:4853-4872；本机原字 0xa9bf7bfd。"
+    },
+    {
+      "name": "party_lobby_global",
+      "offset": "0x5da2db8",
+      "kind": "data",
+      "note": "g_party（.bss）; team 在 +0x22e0、active +0x51ec9、host +0x51ec8、账号槽 +0x2100。otherwzm 202612170057 js:4845; reverse/engine/docs/net-party.md。"
+    },
+    {
+      "name": "party_active_alt",
+      "offset": "0x5d38d68",
+      "kind": "data",
+      "note": "第二个活跃 party（同 member 0，team 0），周期把 slot0 team 回写为 0；sideKeep tick 也拉回。otherwzm 202612170057 js:4890。"
+    },
+    {
+      "name": "party_slot_by_xuid",
+      "offset": "0x119561c",
+      "kind": "func",
+      "sig": "0xd10103ff",
+      "note": "按 xuid 查 party slot（kick 前确认 list 的 slot 尚未变）。otherwzm 202612170057 js:1202；本机首字 0xd10103ff。"
+    },
+    {
+      "name": "party_kick_member",
+      "offset": "0x1457d00",
+      "kind": "func",
+      "sig": "0xd10143ff",
+      "proto": "void (party*, int slot, error*)",
+      "note": "引擎自己的 party kick：参数 party, slot, &reason。otherwzm js:1203-1208；本机首字 0xd10143ff。"
+    },
+    {
+      "name": "lobby_error_make",
+      "offset": "0x2893380",
+      "kind": "func",
+      "sig": "0xf9400028",
+      "note": "构造 lobby kick 的错误/原因对象，供 0x1457d00 用。otherwzm js:1205；本机首字 0xf9400028。"
+    },
+    {
+      "name": "lan_party_inparty",
+      "offset": "0x1244370",
+      "kind": "func",
+      "sig": "0xb9400008",
+      "proto": "int (party*, void* me)",
+      "note": "lan inParty(party, me) 返回位：&1 = 在本 party。join 前清理自己现有 party 用；otherwzm 202612170057 js:1138；本机首字 0xb9400008（reverse/findings/lan-660-20261217.md §3）。"
+    },
+    {
+      "name": "lan_party_sameparty",
+      "offset": "0x12443c0",
+      "kind": "func",
+      "sig": "0xb9400008",
+      "proto": "int (party*, void* session)",
+      "note": "lan sameParty(party, session) 返回位：&1 = 同一个 party；otherwzm js:1139；本机首字 0xb9400008。"
+    },
+    {
+      "name": "lan_party_leave",
+      "offset": "0x12445cc",
+      "kind": "func",
+      "sig": "0xd10183ff",
+      "proto": "void (party*, void* reason)",
+      "note": "lan leave(party, &reason)：join 别的 party 前先离旧 party 的调用。otherwzm js:1141；本机首字 0xd10183ff。"
+    },
+    {
+      "name": "lan_me",
+      "offset": "0x1196d68",
+      "kind": "func",
+      "sig": "0xd0025d08",
+      "proto": "void* (void)",
+      "note": "lan me()：当前玩家标识指针，inParty/sameParty 第二参。otherwzm js:1138；本机首字 0xd0025d08。"
+    },
+    {
+      "name": "lan_leave_reason_make",
+      "offset": "0x2893508",
+      "kind": "func",
+      "sig": "0xf9400028",
+      "proto": "void (void* tmp, void* valueptr, int code)",
+      "note": "lan mk(tmp,v,0x1e)：造离队 reason；otherwzm js:1140 的 0x1e；本机首字 0xf9400028。"
+    },
+    {
+      "name": "lan_current_party_ptr",
+      "offset": "0x5658320",
+      "kind": "data",
+      "sig": "0x00000000",
+      "note": "解引用得到当前 party* 的全局槽（otherwzm js:1138 的 b.add(0x5658320).readPointer）；本机初值 0。"
+    },
+    {
+      "name": "lan_leave_reason_value",
+      "offset": "0x567b5c8",
+      "kind": "data",
+      "sig": "0x775eb5d2",
+      "note": "lan mk 的默认 reason 值来源 b.add(0x567b5c8).readU64()；otherwzm js:1140；本机首字 0x775eb5d2。"
+    },
+    {
+      "name": "guest_stats_override",
+      "offset": "0xbacf760",
+      "kind": "data",
+      "note": "0x1ffdcc0 读的 per-controller stats-source override；c*16+0x180 byte flag / +0x184 int value（c=0）。置1=offline profile；老外 gueststats。otherwzm 202612170057 js:1172-1181；反向证据 reverse/findings/lan-660-20261217.md §3.2。"
+    },
+    {
+      "name": "lan_guest_leave_ref",
+      "offset": "0x118ee8c",
+      "kind": "func",
+      "sig": "0xd100c3ff",
+      "proto": "uint64 (party*, int)",
+      "note": "guest lobby_leave: 0x118ee8c(party,0) 造 leave ref；otherwzm 202612170057 js:1188-1190。static：函数首字核对；只在 g_party 0x5da2db8 active&&!host 时调用。"
+    },
+    {
+      "name": "lan_guest_leave",
+      "offset": "0x1246174",
+      "kind": "func",
+      "sig": "0xa9bc7bfd",
+      "proto": "void (party*, void* ref, int show_error, void* err)",
+      "note": "guest lobby_leave: 0x1246174(party,ref,0,err) 把手动离开交给引擎（host 会收到）；otherwzm 202612170057 js:1188-1190。static：函数首字核对；err 由 lan_leave_reason_make(...,0x17) 造。"
+    }
+  ]
+}
