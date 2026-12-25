@@ -4069,18 +4069,11 @@ function PH.build(menu, deps)
   PH.text(o, '配装、武器与干员', -905, 118, 440, 22, 17, PH.GREY)
   PH.hit(o, 'WZMPcGear', -930, 70, 480, 80, function() PH.act(st, 'openGear', 'gear') end)
 
-  -- 底部双入口：保留联机，同时把被原生脚本藏掉的通行证位改成可见的「靶场」。
-  PH.rect(o, -930, 190, 240, 80, PH.PANEL, 0.92)
+  PH.rect(o, -930, 190, 480, 80, PH.PANEL, 0.92)
   PH.rect(o, -930, 190, 6, 80, PH.ACCENT, 1)
-  PH.text(o, '在 线', -918, 198, 216, 36, 28)
-  PH.text(o, '联机大厅 · 加入/IP', -918, 238, 224, 22, 15, PH.GREY)
-  PH.rect(o, -684, 190, 234, 80, PH.PANEL, 0.92)
-  PH.rect(o, -684, 190, 6, 80, 0xE0A23A, 1)
-  PH.text(o, '靶 场', -670, 198, 204, 36, 28, 0xFFD37A)
-  PH.text(o, '实弹训练 · 当前配装', -670, 238, 214, 22, 15, PH.GREY)
-  -- 在线卡中心距 START 更近，保留旧手柄“上键从 START 到联机”的约定；视觉上靶场在右。
-  PH.hit(o, 'WZMPcRange', -684, 190, 234, 80, function() PH.act(st, 'openRange') end)
-  PH.hit(o, 'WZMPcLan', -930, 190, 240, 80, function() PH.act(st, 'openLan', 'lan') end)
+  PH.text(o, '在 线', -905, 198, 440, 36, 30)
+  PH.text(o, '创建大厅，或按 IP 加入', -905, 238, 440, 22, 17, PH.GREY)
+  PH.hit(o, 'WZMPcLan', -930, 190, 480, 80, function() PH.act(st, 'openLan', 'lan') end)
 
   -- START MATCH（老外 2605-2636）
   st.startEl = {
@@ -4279,114 +4272,6 @@ M.pcHubTab = function(n)
 end
 M.pcHubSide = function(s) local st = PH.cur if st then PH.sideSet(st, s) end end
 M.pcHubSideToggle = function() local st = PH.cur if st then PH.sideSet(st, 1 - PH.side(st)) end end
-
--- ============================================================================
--- 实弹训练靶场
--- 3.10 安卓包没有可加载的 mp_firingrange 独立区；用引擎自带小图 + 固定人机做独立实弹场地：
--- 临时替换本地选择为 0 友军 / 6 个固定靶，不改玩家存档与原选择，退出回大厅自动还原。
--- 武器沿用引擎当前多人配装（默认背包 1）；先在「武器/配装」选枪，再点此入口。
--- ============================================================================
-function M.pcTrainingStop()
-  local tr = rawget(_G, 'ProjectWZMTraining')
-  if type(tr) ~= 'table' or not tr.active then return false end
-  local G = _G
-  if tr.origSel then rawset(_G, 'ProjectWZMLocalCustomization', tr.origSel) end
-  if tr.origCombat then tr.origCombat.freezeBots = tr.oldFreeze end
-  if tr.lab and type(tr.lab) == 'table' then tr.lab.pendingSettings = true end
-  rawset(_G, 'ProjectWZMTraining', { active = false, stoppedAt = os.time() })
-  return true
-end
-rawset(_G, 'ProjectWZMTrainingStop', M.pcTrainingStop)
-
-function M.openTrainingRange(lab, launch)
-  local G = _G
-  local ms = rawget(_G, 'ProjectWZMMatchStart')
-  if type(ms) == 'table' and ms.phase and ms.phase ~= 'idle' and ms.phase ~= 'error' then
-    local st = PH.cur
-    if st then PH.hint(st, '当前正在开局，请稍候再进入靶场') end
-    return false
-  end
-  local tr0 = rawget(_G, 'ProjectWZMTraining')
-  if type(tr0) == 'table' and tr0.active then M.pcTrainingStop() end
-  local orig = rawget(_G, 'ProjectWZMLocalCustomization')
-  if type(orig) ~= 'table' then return false end
-  local maps = rawget(_G, 'ProjectWZMMPMaps') or MP_MAPS or {}
-  local map = 'mp_mgl_slaughterhouse'
-  local okMap = false
-  for _, m in ipairs(maps) do if m.ref == map then okMap = true break end end
-  if not okMap then for _, m in ipairs(maps) do if m.ref and m.ref ~= 'mp_mgl_nuketown' then map = m.ref okMap = true break end end end
-  if not okMap then
-    local st = PH.cur
-    if st then PH.hint(st, '没有可用的内置训练地图') end
-    return false
-  end
-  local origCombat = rawget(_G, 'ProjectWZMCombat') or lab.combat
-  local oldFreeze = 0
-  if type(origCombat) == 'table' then oldFreeze = tonumber(origCombat.freezeBots) or 0 else origCombat = nil end
-  local tc = {}
-  if type(origCombat) == 'table' then for k, v in pairs(origCombat) do tc[k] = v end end
-  tc.god = 1; tc.dmg = 1; tc.fire = 1; tc.move = 1; tc.ammo = 3; tc.recoil = 1; tc.freezeBots = 1
-  local sel = setmetatable({
-    selectedMap = map, squadSize = 2, teamSize = 6, mpMode = 'war',
-    friendlyBots = 0, enemyBots = 6, botDifficulty = 0, brDifficulty = 0,
-    thirdPerson = false, side = tonumber(orig.side) or 1, sideRandom = false,
-    combat = tc,
-  }, { __index = orig })
-  rawset(_G, 'ProjectWZMLocalCustomization', sel)
-  rawset(_G, 'ProjectWZMCombat', tc)
-  if type(origCombat) == 'table' then origCombat.freezeBots = 1 end
-  if type(lab) == 'table' then lab.pendingSettings = true end
-  local training = { active = true, map = map, loadout = 1, origSel = orig, origCombat = origCombat,
-                     oldFreeze = oldFreeze, lab = lab, select = tc, startedAt = os.time() }
-  rawset(_G, 'ProjectWZMTraining', training)
-  if type(launch) == 'function' then launch() else M.pcHubStart() end
-  local phase = type(ms) == 'table' and ms.phase or 'idle'
-  if phase == 'idle' or phase == 'error' then
-    M.pcTrainingStop()
-    local st = PH.cur
-    if st then PH.hint(st, '进入靶场失败，请确认当前在本地大厅且未处于联机房间') end
-    return false
-  end
-  local st = PH.cur
-  if st then PH.hint(st, '靶场（' .. map .. '） · 当前配装默认背包1 · 用暂停菜单离开回大厅') end
-  return true
-end
-
--- 手机原生大厅：把真实存在的 BattlepassButton 改成「靶场」并接上同一开局流程。
--- 只接管该控件的 button_action；原特遣队/通行证菜单不在离线包内，不改其它按钮。
-function M.installRangeButton(menu, lab, openPage)
-  if PH.cur or not menu then return end
-  if rawget(_G, '__labMobileButtonsMenu') == menu then return end
-  rawset(_G, '__labMobileButtonsMenu', menu)
-  local L = menu.MobileMainHubLayout
-  local play = L and L.MobilePlayPanel and L.MobilePlayPanel.MobilePlayButton
-  local o = fullscreen()
-  o.id = 'LabMobileLobbyButtons'
-  local function openTab(tab)
-    if type(openPage) == 'function' then openPage(tab) end
-  end
-  -- 独立自绘层：不改任何原生按钮的 handler/文字/子控件，原生 XP 徽章保持原样。
-  -- 位置在大厅左下「装备」正上方，三枚按钮同一层，触摸走 LUI 自己的 button_action。
-  PH.rect(o, -900, 88, 205, 58, PH.PANEL, 0.97)
-  PH.rect(o, -900, 88, 5, 58, 0x6CB0FF, 1)
-  PH.text(o, '选择模式', -876, 100, 178, 38, 27, 0xE8F2FF, LUI.Alignment.Center)
-  PH.hit(o, 'LabMobileMode', -900, 88, 205, 58, function() openTab('basic') end)
-  PH.rect(o, -685, 88, 205, 58, PH.PANEL, 0.97)
-  PH.rect(o, -685, 88, 5, 58, 0xD0BCFF, 1)
-  PH.text(o, '高级选项', -661, 100, 178, 38, 27, 0xF1E8FF, LUI.Alignment.Center)
-  PH.hit(o, 'LabMobileAdv', -685, 88, 205, 58, function() openTab('adv') end)
-  PH.rect(o, -900, 155, 420, 90, 0x2B2316, 0.97)
-  PH.rect(o, -900, 155, 6, 90, 0xE0A23A, 1)
-  PH.text(o, '实弹训练', -872, 162, 380, 43, 32, 0xFFD37A, LUI.Alignment.Left)
-  PH.text(o, '本地对局演练 · 非官方靶场', -872, 207, 390, 26, 17, 0xD9C9A8, LUI.Alignment.Left)
-  PH.hit(o, 'LabMobileRange', -900, 155, 420, 90, function()
-    local function launch()
-      if play then pcall(function() play:processEvent({ name = 'button_action', controller = 0, target = play }) end) end
-    end
-    M.openTrainingRange(lab, launch)
-  end)
-  menu:addElement(o)
-end
 
 -- 人机稀有蓝图名册：只在引擎自己的 WEAPON/LOOT 数据确实可枚举、可生成时启用。
 -- 名册只送 JS 内存；任何 API 缺失/返回空都停止重试，人机仍走已证的多武器池，不影响开局。

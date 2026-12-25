@@ -4,17 +4,17 @@
     {
       "name": "dev_body.lua",
       "path": "updates/v6.10.0/dev_body.lua",
-      "sha256": "20506a63a19b7eece81db99effee24d3b0d9592a294967cf2fb9f5257f38576f",
-      "size": 181088
+      "sha256": "8aae7ad851f8b7dbae330dd51ecb0eaf575470b13406c2d1bb9ef5f42ec77ebf",
+      "size": 180730
     },
     {
       "name": "dev_page.lua",
       "path": "updates/v6.10.0/dev_page.lua",
-      "sha256": "831ba29f2730ce0730789ad50a5e18e4902b8ca57f11924d74103bc5cb0f24d5",
-      "size": 393436
+      "sha256": "8506adaacc3e2f545abf80dd09a657443a449d23a4227956a8c7be9d3dbed536",
+      "size": 387139
     }
   ],
   "kind": "lua",
-  "sig": "0e2f6d7326e14fb0dcce6a65f2cf3878f4aa090a024477a2a261d80fd60dda08882c318cf941a98f0f2ca57bcf3003c735f62d35efb10e2b8bedb9d474470466",
+  "sig": "43da55a2825f37d9adf7c5a7db1ef15db1a5684ce53a5eacebf3c9871c07256e2abce4d00e6dc7480875ed577267386824217def9937371710e53cafbabf831f",
   "version": "v6.10.0"
 }

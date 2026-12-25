@@ -2375,8 +2375,6 @@ rawset(_G,"ProjectWZMMatchTick",function()
  if inGame and state.phase~="idle" then state.sawGame=true end
  if state.sawGame and not inGame and (state.phase=="loading" or state.phase=="error") then
   state.phase="idle";state.sawGame=false;state.button=nil;state.error=nil;state.startedAt=nil;state.started=nil
-  local stopTraining=rawget(_G,'ProjectWZMTrainingStop')
-  if type(stopTraining)=='function' then pcall(stopTraining) end
   return "local-play:ready-again"
  end
  local flow=LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
@@ -3306,7 +3304,7 @@ local function labHookTick()
     android=true,
     openTab=openKind,
     openSection=function() openPageTab('basic') end,
-    openCfg=openCfg, openRange=function() return type(pm.openTrainingRange)=='function' and pm.openTrainingRange(lab) or false end,
+    openCfg=openCfg,
     settings=findById(menu,'SettingsButton'),
     gear=(nav and findById(nav,'tab3')) or nil,
     openLan=function() openPageTab('join') end,
@@ -3378,7 +3376,7 @@ local function labHookTick()
   -- 引擎自己会把这个按钮的文字改回去（看到的是个计数），所以每拍用缓存引用再写一次；
   -- 不重新走树（那才是贵的部分），菜单一换就把缓存丢掉。
   local l=rawget(_G,'__labSbLabel')
-  if l then pcall(l.setText,l,'选项') end; if type(pm)=='table' and type(pm.installRangeButton)=='function' then pcall(pm.installRangeButton,menu,lab,openPageTab) end
+  if l then pcall(l.setText,l,'选项') end
   if (tick%20)~=0 then return end
   -- 每 20 拍（约 12 s）复查一次绑定还在不在：一次 getParent 就够。
   -- 旧版这里把 200+ 节点的整棵树重走一遍（约 600 次 pcall），只为发现「按钮被引擎重建了」。
