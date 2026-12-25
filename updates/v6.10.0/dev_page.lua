@@ -3938,7 +3938,6 @@ function PH.tick(menu)
     PH.drawSide(st, side)
   end
   if t5 then PH.drawLobby(st) end
-  if PH.ticks > 12 and PH.ticks % 12 == 0 then pcall(M.pumpBotBlueprints) end
   PH.startTick(st)
   PH.navTick(st)          -- 消费手柄字母（JS 只在 __labPadWant=1 时推送）
   return true
