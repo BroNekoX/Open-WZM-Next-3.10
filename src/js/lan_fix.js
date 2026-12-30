@@ -1,6 +1,101 @@
 /* lan_fix.js — 局域网加入/主持的原生补丁（六组）。证据见 reverse/findings/lan-660-20261217.md、tests/python/test_lan_fix.py。
  * 硬约束：装前逐字节核对原字节；不匹配只 log wzm-lan 并跳过；顶层只装 hook，不读 /sdcard、不跑 Lua；
  * 两组 LUI 补丁失败只记日志，不再整层 LUI reset。 */
+/* labFrameDispatch — CModule（src/native/cmodule/frame_hook.c）持有 0x209f6f0 的唯一帧 listener，
+ * 以及 fps 武装后才安装的 0x29afb6c 显示刷新率 listener。帧 listener 在回调槽填好前不改 T/x19；
+ * 显示请求在 fps 未武装前也不写 s0。fps_cap 在 setTimeout 的 JS 线程传地址与目标，之后每帧只由 C 分发；
+ * 设置变化会清空引擎的“上次已发送”槽，让下一帧重新请求显示刷新率，避免引擎缓存大厅的 30 Hz。
+ * 三块都由 splice_js 无条件拼入（nojs 时三块全无）；不存在 fps_cap 单独缺失的构建。 */
+if(!globalThis.labFrameDispatch){
+ globalThis.labFrameDispatch=(function(){
+  var D={state:'pending',err:'',rrState:'pending',rrErr:'',want:0,fpsOn:false,n:0,logCb:null};
+  var cm=null,cell=null,tSlot=null,raSlot=null,rrRaSlot=null,sentSlot=null,cbSlots=null,logSlot=null,rrAttached=false;
+  var N=4;
+  function zero(n){var p=Memory.alloc(n);p.writeByteArray(new Uint8Array(n).buffer);return p;}
+  function build(){
+   if(D.state==='error')throw Error(D.err||'frame dispatch error');
+   if(cm)return;
+   try{
+    if(typeof CModule!=='function')throw Error('CModule unavailable');
+    if(typeof Interceptor==='undefined'||typeof Interceptor.attach!=='function')throw Error('Interceptor unavailable');
+    var B=Process.getModuleByName('libgame.so').base;
+    cell=zero(64);
+    tSlot=zero(8);tSlot.writePointer(B.add(0x567e3e4));
+    raSlot=zero(8);raSlot.writePointer(B.add(0x1449cec));
+    rrRaSlot=zero(8);sentSlot=zero(8);
+    cbSlots=zero(8*N);
+    logSlot=zero(8);
+    cm=new CModule(`/*__C_INCLUDE__:frame_hook.c__*/`,
+     {fh_cell:cell,fh_t:tSlot,fh_ra:raSlot,fh_cb:cbSlots,fh_log:logSlot,fh_rr_ra:rrRaSlot,fh_sent:sentSlot});
+    D.keep={cm:cm,cell:cell,tSlot:tSlot,raSlot:raSlot,rrRaSlot:rrRaSlot,sentSlot:sentSlot,cbSlots:cbSlots,logSlot:logSlot};
+    D.state='built';
+   }catch(e){
+    D.state='error';D.err=String(e&&e.message||e).slice(0,160);
+    throw e;
+   }
+  }
+  function attach(){
+   if(D.state==='armed')return;
+   build();
+   try{
+    Interceptor.attach(Process.getModuleByName('libgame.so').base.add(0x209f6f0),cm.frame_dispatch);
+    D.state='armed';
+   }catch(e){
+    D.state='error';D.err=String(e&&e.message||e).slice(0,160);
+    throw e;
+   }
+  }
+  D.add=function(fn){
+   build();
+   if(!fn)throw Error('frame callback missing');
+   for(var i=0;i<N;i++){
+    var s=cbSlots.add(8*i);
+    if(s.readPointer().isNull()){s.writePointer(fn);D.n++;attach();return i;}
+   }
+   throw Error('frame callback slots full');
+  };
+  function attachRefresh(){
+   if(rrAttached)return;
+   try{
+    Interceptor.attach(Process.getModuleByName('libgame.so').base.add(0x29afb6c),cm.frame_refresh);
+    rrAttached=true;D.rrState='armed';
+   }catch(e){
+    D.rrState='error';D.rrErr=String(e&&e.message||e).slice(0,160);
+    throw e;
+   }
+  }
+  D.fps=function(ra,t,rrRa,sent,want,onMismatch){
+   if(!rrRa||!sent)throw Error('refresh target missing');
+   build();
+   raSlot.writePointer(ra);tSlot.writePointer(t);
+   rrRaSlot.writePointer(rrRa);sentSlot.writePointer(sent);
+   if(onMismatch){D.logCb=onMismatch;logSlot.writePointer(onMismatch);}else logSlot.writePointer(ptr(0));
+   attach();attachRefresh();
+   D.want=want;D.fpsOn=true;
+   cell.writeU32(want);
+   return true;
+  };
+  D.setTarget=function(v){D.want=v;if(D.fpsOn&&cell)cell.writeU32(v);};
+  D.stats=function(){
+   if(!cell)return {state:D.state,err:D.err,want:D.want,fpsOn:D.fpsOn,callbacks:D.n};
+   return {state:D.state,err:D.err,want:cell.readU32(),fpsOn:D.fpsOn,callbacks:D.n,
+    calls:cell.add(4).readU32(),gate:cell.add(8).readU32(),writes:cell.add(12).readU32(),
+    mismatch:cell.add(16).readU32(),lastGame:cell.add(20).readS32(),logs:cell.add(24).readU32(),
+    refreshState:D.rrState,refreshError:D.rrErr,refreshCalls:cell.add(28).readU32(),refreshGate:cell.add(32).readU32(),
+    refreshWrites:cell.add(36).readU32(),refreshRequests:cell.add(40).readU32(),applied:cell.add(44).readU32()};
+  };
+  return D;
+ })();
+}
+/* 联机意图跨 UI VM 保留；guest 以原生 party 实际变化为准。revision 只用于让桥重推状态。 */
+if(!globalThis.labLanSession){globalThis.labLanSession={guest:false,revision:0,guestGoneAt:0};}
+globalThis.labLanCancelJoin=function(why){
+ var had=!!globalThis.labLanPendingJoin;
+ if(globalThis.labLanPendingTimer){clearInterval(globalThis.labLanPendingTimer);globalThis.labLanPendingTimer=null;}
+ globalThis.labLanPendingJoin=null;
+ if(had){try{log('wzm-lan',{msg:'pending join cancelled',why:String(why||'')});}catch(_){}}
+ return had;
+};
     if(!globalThis.labLanFixArmed){
      globalThis.labLanFixArmed=1;
      try{
@@ -48,8 +143,8 @@
        try{
         var labLanRemove=labLanB.add(0x119bec8);
         if(labLanRemove.readU32()===0xa9bd7bfd){
-         var labLanRemoveOrig=new NativeFunction(labLanRemove,'void',['pointer','int']);
-         Interceptor.replace(labLanRemove,new NativeCallback(function(party,slot){
+         var labLanRemoveOrig;
+         var labLanRemoveCb=new NativeCallback(function(party,slot){
           try{
            if(!party.isNull()&&(slot<0||slot>=200)){
             if(labLanOut.removeSkipped===undefined)labLanOut.removeSkipped=0;
@@ -66,7 +161,10 @@
            }
           }catch(e){log('lan-fix-error',{part:'repair',e:String(e).slice(0,120)});}
           labLanRemoveOrig(party,slot);
-         },'void',['pointer','int']));
+         },'void',['pointer','int']);
+         /* replaceFast returns the relocated original; a NativeFunction on the replaced entry
+            would jump back into this callback and recurse. */
+         labLanRemoveOrig=new NativeFunction(Interceptor.replaceFast(labLanRemove,labLanRemoveCb),'void',['pointer','int']);
          labLanOut.partyRemove=true;
         }else{log('lan-fix-skip',{part:'remove',w:'0x'+labLanRemove.readU32().toString(16)});}
        }catch(e){log('lan-fix-error',{part:'remove',e:String(e).slice(0,120)});}
@@ -86,31 +184,38 @@
         }else{log('lan-fix-skip',{part:'add',w:'0x'+labLanAdd.readU32().toString(16)});}
        }catch(e){log('lan-fix-error',{part:'add',e:String(e).slice(0,120)});}
        /* 4) LAN join wait（foreign js:2843-2868）：离线无 online state 25，原函数会一直等。
-          static: decompiled 0x200177c do{pump(lc); 0x17e3698(lc)}while(st!=2)。runtime
-          2026-12-18 失败后 0x17e3698(0..2)=1、lc3=2；旧逻辑只看 0x565bf40 的一张表，
-          表不一致时会进原无限等待。现在无论 state 值都跳过该等待，直接进 follow-up。 */
+          static: 0x200177c 的退出判据是 0x17e3698(lc)==2（state 25 存在才返回 2）。
+          旧逻辑读 0x565bf40 的另一张 state 表；runtime 2026-12-18 失败后两表对不上：
+          0x17e3698(0..2)=1，会进原无限等待。这里用原判据：确实==2 才走原函数，否则
+          跳过第一段等待，直接 follow-up + 原第二段标志位循环。 */
        try{
         var labLanJoin=labLanB.add(0x200177c);
         if(labLanJoin.readU32()===0xa9bd7bfd){
-         var labLanJoinOrig=new NativeFunction(labLanJoin,'void',['int']);
+         var labLanJoinOrig;
          var labLanJoinFollow=new NativeFunction(labLanB.add(0x20017f8),'void',['int']);
          var labLanJoinPump=new NativeFunction(labLanB.add(0x17f7a88),'void',['int']);
          var labLanJoinTick=new NativeFunction(labLanB.add(0x11bfdc0),'void',['pointer']);
          var labLanJoinState=new NativeFunction(labLanB.add(0x17e3698),'uint',['int']);
          var labLanJoinLibc=Process.findModuleByName('libc.so');
          var labLanJoinSleep=new NativeFunction(labLanJoinLibc.getExportByName('usleep'),'int',['uint32']);
-         Interceptor.replace(labLanJoin,new NativeCallback(function(lc){
+         var labLanJoinCb=new NativeCallback(function(lc){
           try{
            var stRet=labLanJoinState(lc);
+           if(stRet===2){
+            log('wzm-lan',{msg:'join wait: client '+lc+' state '+stRet+'; original wait'});
+            labLanJoinOrig(lc);
+            return;
+           }
            log('wzm-lan',{msg:'join wait: client '+lc+' state '+stRet+'; wait skipped'});
            labLanJoinFollow(lc);
-           var stFlag=labLanB.add(0xba6f57c+lc),stN=0;
-           for(;stN<500&&stFlag.readU8();stN++){labLanJoinSleep(10000);labLanJoinPump(lc);labLanJoinTick(labLanB.add(0x5f7e4f0));}
-           log('wzm-lan',{msg:'join wait: follow-up done, second wait '+(stFlag.readU8()?'GAVE UP':'ended')+' after '+stN+' loops'});
-           return;
-           }catch(e){log('wzm-lan',{msg:'join wait error: '+String(e).slice(0,120)});}
-          labLanJoinOrig(lc);
-         },'void',['int']));
+           var stFlag=labLanB.add(0xba6f57c+lc),stN=0,tJoin=Date.now();
+           /* 这是引擎线程上的同步兜底：除次数上限外再限墙钟 4 秒，避免异常时按住主线程近 5 秒。 */
+           for(;stN<500&&stFlag.readU8()&&Date.now()-tJoin<4000;stN++){labLanJoinSleep(10000);labLanJoinPump(lc);labLanJoinTick(labLanB.add(0x5f7e4f0));}
+           log('wzm-lan',{msg:'join wait: follow-up done, second wait '+(stFlag.readU8()?'GAVE UP':'ended')+' after '+stN+' loops',ms:Date.now()-tJoin});
+          }catch(e){log('wzm-lan',{msg:'join wait error: '+String(e).slice(0,120)});}
+         },'void',['int']);
+         /* Preserve a callable relocated original; never resolve the replaced entry recursively. */
+         labLanJoinOrig=new NativeFunction(Interceptor.replaceFast(labLanJoin,labLanJoinCb),'void',['int']);
          labLanOut.joinWait=true;
         }else{log('wzm-lan',{msg:'join wait skip: 0x200177c first word 0x'+labLanJoin.readU32().toString(16)});}
        }catch(e){log('wzm-lan',{msg:'join wait install error: '+String(e).slice(0,120)});}
@@ -190,11 +295,25 @@ if(!globalThis.labLanSideKeepArmed){
   labSk.slotParty=labSkPartySlot; labSk.slotSet=labSkSetSlot;
   try{
    labSk.cm=new CModule(`/*__C_INCLUDE__:lan_side_keep.c__*/`,{sk_cell:labSkCell,sk_party:labSkPartySlot,sk_set:labSkSetSlot});
-   labSk.hook=Interceptor.attach(labSkBase.add(0x209f6f0),labSk.cm.on_enter);
+   labSk.hook=globalThis.labFrameDispatch.add(labSk.cm.on_enter);
    labSk.hooked=true;
    log('wzm-side-keep',{msg:'frame hook on'});
   }catch(e){labSk.err=String(e&&e.message||e).slice(0,180);log('wzm-side-keep',{error:'frame hook: '+labSk.err});}
+  function labLanSessionObserve(){
+   var now=Date.now(),sess=globalThis.labLanSession;
+   if(!sess)return;
+   try{
+    var p=labSkParties[0],act=p.add(0x51ec9).readU8()!==0,host=p.add(0x51ec8).readU8()!==0;
+    if(act&&host){if(sess.guest){sess.guest=false;sess.revision++;}sess.guestGoneAt=0;}
+    else if(act&&!host){if(!sess.guest){sess.guest=true;sess.revision++;}sess.guestGoneAt=0;}
+    else if(sess.guest&&globalThis.labInMatch!==1){
+     if(!sess.guestGoneAt)sess.guestGoneAt=now;
+     else if(now-sess.guestGoneAt>=3000){sess.guest=false;sess.guestGoneAt=0;sess.revision++;log('wzm-lan',{msg:'guest state cleared: party ended'});}
+    }else sess.guestGoneAt=0;
+   }catch(e){}
+  }
   function labSkTick(){
+   labLanSessionObserve();
    var w=labSkCell.readS32();
    if(w!==1&&w!==2)return;
    try{
@@ -202,7 +321,7 @@ if(!globalThis.labLanSideKeepArmed){
     for(var i=0;i<labSkParties.length;i++){
      var p=labSkParties[i];
      try{
-      if(p.add(0x51ec9).readU8()===0)continue;
+      if(p.add(0x51ec9).readU8()===0||p.add(0x51ec8).readU8()===0)continue;
       if(!p.add(0x2100).readU64().equals(me))continue;
       var t=p.add(0x22e0).readS32();
       if((t===0||t===1||t===2)&&t!==w){
@@ -229,9 +348,9 @@ if(!globalThis.labLanSideKeepArmed){
      var labSkVa=Number(globalThis.labVmAt||0);
      if(labSkVa!==labSkVmAt){
       labSkVmAt=labSkVa;
-      /* C 帧钩子的 sk_cell 不随 Lua VM 消失。不清的话，guest 新 VM 还没再发 sidekeep 前，
-       * 旧 want 会把房主 slot0 的 team 改掉（C hook 只看 active，认不出我是 guest）。 */
+      /* sk_cell 比 Lua VM 活得久。即使 C 端校验 active 和 host，也不能把旧阵营带到下一间房。 */
       try{if(labSkCell.readS32()!==0){labSkCell.writeS32(0);log('wzm-side-keep',{msg:'want cleared on vm change'});}}catch(e){}
+      try{globalThis.labLanCancelJoin('vm change');}catch(e){}
       try{if(globalThis.labLan.resetVm)globalThis.labLan.resetVm();log('wzm-lan',{msg:'vm state reset'});}catch(e){}
      }
      try{labSkOrig(L);}catch(e){if(!labSk.err)labSk.err=String(e&&e.message||e).slice(0,160);}
@@ -244,6 +363,7 @@ if(!globalThis.labLanSideKeepArmed){
       }
      }else if(labSkRes.indexOf('lanhost:')===0){
       var labSkHostOn=labSkRes.slice(8)==='1';
+      if(labSkHostOn)try{globalThis.labLanCancelJoin('host request');}catch(e){}
       if(globalThis.labLanHostWanted!==labSkHostOn){globalThis.labLanHostWanted=labSkHostOn;log('wzm-lan',{msg:'host wanted',on:labSkHostOn});}
       labSkTick();
      }else if(labSkRes.indexOf('lanadmin:')===0 && globalThis.labLanAdminRecv){
@@ -282,8 +402,9 @@ if(!globalThis.labLanAdminArmed){
    var body=s.slice(p+1), a=body.indexOf('|'), b=body.indexOf('|',a+1);
    if(a<0||b<0)return false;
    var op=body.slice(a+1,b), arg=body.slice(b+1);
-   if(op==='lanhost'){globalThis.labLanHostWanted=(arg==='1');if(!globalThis.labLanHostWanted)log('wzm-lan',{msg:'host wanted off (join request)'});return true;}
+   if(op==='lanhost'){var hostNext=arg==='1';if(hostNext)globalThis.labLanCancelJoin('host request');if(globalThis.labLanHostWanted!==hostNext){globalThis.labLanHostWanted=hostNext;log('wzm-lan',{msg:'host wanted',on:hostNext,why:'lanadmin'});}return true;}
    if(op==='lobby_leave'){
+    globalThis.labLanCancelJoin('leave lobby');
     try{
      var actL=labLanAP.add(0x51ec9).readU8(), hostL=labLanAP.add(0x51ec8).readU8();
      if(!actL||hostL){labLanAdmin.refused++;log('wzm-lobby',{msg:'lobby_leave: not a guest in a lobby',active:actL,host:hostL});return false;}
@@ -293,6 +414,7 @@ if(!globalThis.labLanAdminArmed){
      labLanGuestLeaveErr(errL,zL,0x17);
      labLanGuestLeave(labLanAP,refL,0,errL);
      labLanAdmin.leaves=(labLanAdmin.leaves||0)+1;
+     var lsess=globalThis.labLanSession;if(lsess){lsess.guest=false;lsess.guestGoneAt=0;lsess.revision++;}
      log('wzm-lobby',{msg:"left the host's lobby",active:labLanAP.add(0x51ec9).readU8()});
      return true;
     }catch(e){labLanAdmin.err=String(e&&e.message||e).slice(0,160);log('wzm-lobby',{error:'lobby_leave: '+labLanAdmin.err});return false;}
@@ -335,13 +457,16 @@ if(!globalThis.labLanProbeArmed){
   P.pick=function(){
    var i=globalThis.labLan&&globalThis.labLan.info?globalThis.labLan.info():null;
    var sk=globalThis.labLanSideKeep||{}; var a=globalThis.labLanAdmin||{};
-   return {t:Date.now(),vm:Number(globalThis.labVmAt||0),inm:globalThis.labInMatch===1,
+   /* t 由 log() 统一写；这里不能放 Date.now()，否则导出里时间轴被改成 epoch 毫秒、排到窗口末尾。 */
+   return {vm:Number(globalThis.labVmAt||0),inm:globalThis.labInMatch===1,
      hw:globalThis.labLanHostWanted===true,st:i?i.status:null,sv:i&&i.servers?i.servers.length:0,
      skw:sk.cell?sk.cell.readS32():null,sets:sk.sets||0,fs:sk.frameSets||0,
      kicks:a.kicks||0,ref:a.refused||0,err:a.err||''};
   };
   P.tick=function(){
    try{
+    /* 2026-12-20: 命中/击杀音效的 localClientNum 共用这一拍读一次（同 500ms 周期）。 */
+    try{var labSnd=globalThis.labSndRep;if(labSnd&&typeof labSnd.refreshCN==='function')labSnd.refreshCN();}catch(_e){}
     var o=P.pick();
     var k=[o.vm,o.inm,o.hw,o.st,o.sv,o.skw,o.sets,o.fs,o.kicks,o.ref,o.err].join('|');
     if(k!==prev){prev=k;P.rows++;log('lan-probe',o);}
@@ -370,23 +495,28 @@ if(!globalThis.labLanJoinLeaveArmed){
   var labLjLeave=new NativeFunction(labLjB.add(0x12445cc),'void',['pointer','pointer']);
   var labLjPartySlot=labLjB.add(0x5658320),labLjReason=labLjB.add(0x567b5c8);
   var labLjStat=globalThis.labLanJoinLeave={left:0,same:0,err:''};
-  Interceptor.attach(labLjB.add(0x14c76f8),{onEnter:function(a){
+  globalThis.labLanJoinPrepare=function(rec){
+   var s=labLjStat;
    try{
     var party=labLjPartySlot.readPointer();
-    if(party.isNull())return;
+    if(party.isNull())return {ok:true,left:0};
     var me=labLjMe();
-    if((labLjInParty(party,me)&1)===0)return;
-    if((labLjSameParty(party,a[1])&1)!==0){labLjStat.same++;return;}
+    if((labLjInParty(party,me)&1)===0)return {ok:true,left:0};
+    if(rec&&(labLjSameParty(party,rec)&1)!==0){s.same++;return {ok:true,same:1,left:0};}
     var tmp=Memory.alloc(32);tmp.writeByteArray(new Uint8Array(32));
     var v=Memory.alloc(8);v.writeU64(labLjReason.readU64());
     labLjMk(tmp,v,0x1e);
     labLjLeave(party,tmp);
     var still=0;try{still=labLjInParty(party,me)&1;}catch(_){}
-    labLjStat.left++;
+    s.left++;
     if(globalThis.labLanHostWanted===true){globalThis.labLanHostWanted=false;log('wzm-lan',{msg:'join cleanup: hostWanted cleared'});}
-    log('wzm-lan',{msg:'join cleanup: left the old party first',n:labLjStat.left,still:still});
-   }catch(e){labLjStat.err=String(e&&e.message||e).slice(0,160);log('wzm-lan',{msg:'join cleanup failed: '+labLjStat.err});}
-  }});
+    var jsess=globalThis.labLanSession;if(jsess){jsess.guest=false;jsess.guestGoneAt=0;jsess.revision++;}
+    log('wzm-lan',{msg:'join cleanup: left the old party first',n:s.left,still:still});
+    return {ok:still===0,left:1,still:still};
+   }catch(e){s.err=String(e&&e.message||e).slice(0,160);log('wzm-lan',{msg:'join cleanup failed: '+s.err});return {ok:false,err:s.err};}
+  };
+  /* 其它 lanJoin 入口（joinip 等）没经过 search-first 分支时走这里；清理逻辑只留 helper 一份。 */
+  Interceptor.attach(labLjB.add(0x14c76f8),{onEnter:function(a){try{labLanJoinPrepare(a[1]);}catch(_){}}});
  }catch(e){try{log('wzm-lan',{msg:'join cleanup install failed: '+String(e&&e.message||e).slice(0,160)});}catch(_){}}
 }
 
@@ -421,4 +551,29 @@ if(!globalThis.labLanGuestStatsArmed){
   labGs.timer=setInterval(labGs.tick,500);
   labGs.tick();
  }catch(e){try{log('wzm-lobby',{error:'gueststats init: '+String(e&&e.message||e).slice(0,160)});}catch(_){}}
+}
+
+/* 12) lanv4：RC64 [lanv4]。枚举到本机多个接口时，只保留 IPv4 返回给局域网应答；
+ * 纯 IPv6 / 无 IPv4 的机器保持原值。只改引擎自己的地址数组，不写盘、不改外网 socket。 */
+if(!globalThis.labLanV4Armed){
+ globalThis.labLanV4Armed=1;
+ try{
+  var labV4B=Process.getModuleByName('libgame.so').base;
+  var labV4Site=labV4B.add(0x111211c);
+  if(labV4Site.readU32()!==0xa9bb7bfd||labV4Site.add(4).readU32()!==0xa90167fc)throw Error('0x111211c first words differ');
+  var labV4={on:true,said:false,filtered:0,err:'',site:labV4Site};
+  globalThis.labLanV4=labV4;
+  var labV4Only=function(){
+   var cnt=labV4B.add(0x5d2b904),fam=labV4B.add(0x5d2bcd0),adr=labV4B.add(0x5d2be60);
+   var n=cnt.readS32(),v4=[],i;
+   if(n<1||n>16)return;
+   for(i=0;i<n;i++)if(fam.add(4*i).readS32()===2)v4.push(adr.add(16*i).readU32());
+   if(!v4.length||v4.length===n)return;
+   for(i=0;i<v4.length;i++){fam.add(4*i).writeS32(2);adr.add(16*i).writeU32(v4[i]);}
+   cnt.writeS32(v4.length);labV4.filtered++;
+   if(!labV4.said){labV4.said=true;log('wzm-lan',{msg:'own addresses: '+v4.length+' IPv4, '+(n-v4.length)+' IPv6 left out'});}
+  };
+  Interceptor.attach(labV4Site,{onLeave:function(){try{labV4Only();}catch(e){if(!labV4.err){labV4.err=String(e&&e.message||e).slice(0,120);log('wzm-lan',{error:'lanv4: '+labV4.err});}}}});
+  labV4Only();
+ }catch(e){try{log('wzm-lan',{error:'lanv4 init: '+String(e&&e.message||e).slice(0,160)});}catch(_){}}
 }

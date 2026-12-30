@@ -23,14 +23,18 @@ local STG_TABS = { { 'display', '显示' }, { 'image', '图像' }, { 'detail', '
                    { 'name', '改名' }, { 'about', '关于' } }
 -- 键位页：候选键码 / 21 个动作 / 每个动作在 kbm.js 里的默认绑定文本。
 -- 键码只写数值（gfx 只收数字）：键盘用 Android KeyEvent 公开 keycode，鼠标键用本项目私有码
--- 900/901（白名单范围 [-1,1000]），None = -1。与 src/js/kbm.js 的 KEY 表逐项一致，
--- tests/python/test_settings_kbm.py 会两边对账。
+-- 900..906（白名单范围 [-1,1000]），None = -1，Default = 1000 恢复该动作默认。与 src/js/kbm.js 的 KEY 表逐项一致，
+-- tests/python/test_settings_kbm.py 会两边对账。所有动作默认键和鼠标 3/4/5、滚轮都必须在候选里，否则改过就回不去。
 local STG_KBM_KEYS = { { 900, 'Mouse1' }, { 901, 'Mouse2' }, { 51, 'W' }, { 29, 'A' },
                        { 47, 'S' }, { 32, 'D' }, { 62, 'Space' }, { 113, 'Ctrl' },
                        { 59, 'Shift' }, { 34, 'F' }, { 35, 'G' }, { 50, 'V' },
-                       { 61, 'Tab' }, { -1, 'None' } }
--- 动作顺序 = kbm.js 的 ACT（21 项）。默认文本只用于页面显示：没改过的动作仍走 kbm.js 的
--- 多键默认值，点一次才会被覆盖成单个候选键（见 kbmNext）。
+                       { 61, 'Tab' }, { 19, 'Up' }, { 20, 'Down' }, { 21, 'Left' }, { 22, 'Right' },
+                       { 31, 'C' }, { 46, 'R' }, { 33, 'E' }, { 8, '1' }, { 9, '2' }, { 45, 'Q' },
+                       { 111, 'Escape' }, { 41, 'M' }, { 48, 'T' }, { 30, 'B' }, { 54, 'Z' }, { 52, 'X' },
+                       { 57, 'Alt' }, { 902, 'Mouse3' }, { 903, 'Mouse4' }, { 904, 'Mouse5' },
+                       { 905, 'WheelUp' }, { 906, 'WheelDown' }, { -1, 'None' }, { 1000, 'Default' } }
+-- 动作顺序 = kbm.js 的 ACT（21 项）。没改过的动作走 kbm.js 的多键默认值；改键时写单个键，
+-- Default=1000 会删除覆盖并恢复完整默认（见 kbmNext / applySettings）。
 local STG_KBM_ACTIONS = {
   { 'move_forward', '前进', 'W,Up' }, { 'move_back', '后退', 'S,Down' },
   { 'move_left', '左移', 'A,Left' }, { 'move_right', '右移', 'D,Right' },
@@ -81,7 +85,9 @@ local STG_ROWS = {
   display = {
     { key = 'fps_limit', label = '帧率上限', def = 120, note = '30~120；labfps 从 settings-save 的 gfx 取',
       opts = { { 30, '30' }, { 40, '40' }, { 60, '60' }, { 90, '90' }, { 120, '120' } } },
-    { key = 'frame_gen', label = '帧生成', def = 0, lock = '需引擎支持', opts = { { 0, '关' }, { 1, '开（游戏半帧）' } } },
+    -- Honest capability row: upstream framegen is a Vulkan present/compute pipeline, not a dvar; this release has no backend.
+    { key = 'frame_gen', label = '帧生成（Vulkan 插帧）', def = 0, lock = '本版未提供：需要独立 Vulkan 补帧管线，开启无效',
+      opts = { { 0, '关' }, { 1, '开（当前无后端）' } } },
     -- 视野范围直接读/写游戏自己的 FOVMobile 选项（和游戏设置里的滑杆同一个值），
     -- 所以显示的是引擎当前值，不再给「游戏默认」这种点了也回不去的假档位。
     { key = 'game_fov', label = '视野范围', def = 80, note = '和游戏设置里的视野是同一个值',
@@ -109,12 +115,12 @@ local STG_ROWS = {
     -- 界面缩放：pageScale() 读 rendererOptions.uiScale，只作用「本地对局 / 设置」这两页的排版，
     -- 游戏内 UI 不缩放。这里沿用 beta8 的六档快捷值（老存档里的 84/88/92/96 也能对上）；
     -- 连续调节在下一行「自定义界面缩放」，两行共用同一个键，点哪边都会同步显示。
-    { key = 'uiScale', label = '界面缩放', def = 1, note = '只缩放本改造包的页面；重开本页生效',
+    { key = 'uiScale', label = '界面缩放', def = 1, note = '只缩放本改造包的页面；平板自动适配到屏幕内；重开本页生效',
       opts = { { 0.8, '80%' }, { 0.84, '84%' }, { 0.88, '88%' }, { 0.92, '92%' }, { 0.96, '96%' }, { 1, '100%' } } },
     -- 自定义界面缩放：不是分段档，右侧是自绘的「－ 数值 ＋」三按钮（setvScaleRow）。
     -- 5% 一步、50%~150%，写同一个 gfx.uiScale；点中间数字恢复 100%。
     { key = 'uiScale', label = '自定义界面缩放', def = 1, scale = true,
-      note = '－/＋ 以 5% 步进（50%~150%）；点中间数字恢复 100%' },
+      note = '－/＋ 以 5% 步进（50%~150%）；平板自动限到不溢出；点中间数字恢复 100%' },
   },
   image = {
     { key = 'engine_upscaler', label = '引擎超分', def = -1, opts = { { -1, '游戏默认' }, { 0, '关' }, { 2, 'CAS 锐化' }, { 3, 'FSR 1' }, { 4, 'FSR 2' } } },
@@ -209,7 +215,11 @@ local STG_ROWS = {
         return setvGameGet and setvGameGet('game_shadow_quality', 'MobileInitMobileShadowQualityOptionData', 'd13c379878f78cae') or nil
       end,
       opts = { { -1, '游戏默认' }, { 0, '低' }, { 1, '中' }, { 2, '高' } } },
-    { key = 'shader_quality', label = '着色器质量', def = -1, note = '重启后生效', opts = { { -1, '游戏默认' }, { 0, '默认' }, { 1, '中' }, { 2, '低' } } },
+    -- Existing startup backend consumes gfx.map_detail_dl in boot_equip (Prefetch mainHub); no fake immediate effect.
+    { key = 'map_detail_dl', label = '高清串流预取', def = 1, note = '启动时预取高清细节；与启动页资源设置共用，重启生效',
+      opts = { { 1, '开' }, { 0, '关' } } },
+    { key = 'shader_quality', label = '着色器质量', def = -1, note = '重启后生效',
+      opts = { { -1, '默认' }, { 2, '低' }, { 1, '中' }, { 0, '原生' } } },
     { key = 'lighting', label = '细节等级', def = -1, opts = { { -1, '游戏默认' }, { 4, '普通' }, { 5, '高' }, { 6, '超高' }, { 7, '极致' } } },
     { key = 'shadow_cascades', label = '阴影级联', def = -1, opts = { { -1, '游戏默认' }, { 0, '1' }, { 1, '1-2' }, { 2, '2-3' } } },
     { key = 'texture_filter', label = '纹理过滤', def = -1, opts = { { -1, '游戏默认' }, { 1, '双线性' }, { 2, '2X' }, { 3, '4X' }, { 4, '8X' }, { 5, '16X' } } },
@@ -219,7 +229,7 @@ local STG_ROWS = {
   },
 }
 
-local setvOv, setvAttached, setvPaint   -- 当前 overlay / 是否已挂上 / 按钮引用缓存
+local setvOv, setvAttached, setvPaint, setvCloseLayer
 local setvStepTexts                      -- 数值行（－ 数值 ＋）的中间数字元素
 -- 打开和关闭都延后一拍：button_action 的调用栈里同步改 UI 树会踩到重建中的节点。
 local function setvDefer(fn)
@@ -231,7 +241,10 @@ end
 local function setvClose()
   local ov = setvOv
   if not ov then return end
-  setvOv, setvAttached, setvPaint = nil, false, {}
+  local closeLayer = setvCloseLayer
+  setvOv, setvAttached, setvPaint, setvCloseLayer = nil, false, {}, nil
+  if type(M.unregisterScroll) == 'function' then M.unregisterScroll('labsettings') end
+  if closeLayer then closeLayer() return end
   -- 出栈 + 立刻把大厅建回来：只出栈会让大厅等引擎的重新显示动画（中间那段空页面）。
   -- 这条和本地对局页 closePage() 完全一样，是这套骨架里验证过「点了就回大厅」的写法。
   setvDefer(function()
@@ -242,41 +255,42 @@ local function setvClose()
   end)
 end
 M.closeSettingsOverlay = setvClose
--- overlay 铺满整屏，坐标按整屏 1080p 摆；不能用 mkTile/mkLabel 的 YOFF=+72（那是给原生菜单
--- 内容区让标题栏的），所以这里用不带偏移的 setvRect/setvText。
+-- 高级选项是 nativeBase 的 mobilegmsmenu 页面，和本地对局页共用同一个内容区偏移 YOFF=72；
+-- 不加会把第一行和页签顶到原生 MenuTitle/返回按钮上（2026-12-20 用户实测）。
 local function setvRect(parent, x, y, w, h, color, alpha)
   local e = LUI.UIImage.new()
-  e:SetAnchorsAndPosition(0.5, 0.5, 0.5, 0.5, px(x), px(x + w), px(y), px(y + h))
+  e:SetAnchorsAndPosition(0.5, 0.5, 0.5, 0.5, px(x), px(x + w), px(y + YOFF), px(y + h + YOFF))
   e:SetRGBFromInt(color)
   e:SetAlpha(alpha or 1)
   parent:addElement(e)
   return e
 end
-local function setvText(parent, v, x, y, w, h, size, color, align)
+local function setvText(parent, v, x, y, w, h, size, color, align, noYoff)
   local e = LUI.UIText.new()
-  e:SetAnchorsAndPosition(0.5, 0.5, 0.5, 0.5, px(x), px(x + w), px(y), px(y + h))
+  local yy = noYoff and y or (y + YOFF)
+  e:SetAnchorsAndPosition(0.5, 0.5, 0.5, 0.5, px(x), px(x + w), px(yy), px(yy + h))
   e:SetFont(FONTS.GetFont(FONTS.PrimaryBold.File))
   e:SetFontSize(px((size or 21) * TS))
   e:SetAlignment(align or LUI.Alignment.Center)
+  if e.SetVerticalAlignment and LUI.Alignment.Middle then e:SetVerticalAlignment(LUI.Alignment.Middle) end
   e:SetRGBFromInt(color or C_TXT)
   e:setText(v)
   parent:addElement(e)
+  if not noYoff and type(M.markScrollable) == 'function' then M.markScrollable(e, x, y, w, h) end
   return e
 end
--- 全页只有分段按钮这一种控件（老外如此）：选中金底深字，未选深灰底白字。回调必须 pcall ——
 -- UI 事件里抛错会打断引擎输入泵；错误记进 ProjectWZMPageError 留证据。
 local function setvBtn(parent, id, label, x, y, w, h, fn, size, locked, voff)
   local e = LUI.UIButton.new()
   e.id = id
-  e:SetAnchorsAndPosition(0.5, 0.5, 0.5, 0.5, px(x), px(x + w), px(y), px(y + h))
+  e:SetAnchorsAndPosition(0.5, 0.5, 0.5, 0.5, px(x), px(x + w), px(y + YOFF), px(y + h + YOFF))
   local fill = LUI.UIImage.new()
   fill:SetAnchorsAndPosition(0, 0, 0, 0, 0, 0, 0, 0)
   fill:SetRGBFromInt(C_OFF)
   if locked then fill:SetAlpha(0.55) end
   e:addElement(fill)
-  -- 引擎的 UIText 放在这个尺寸的按钮里会贴上沿：整体下移 12px 才是视觉居中。
-  -- voff 只给 56px 的键位行用（行矮时 12px 偏低），其它调用点保持原值。
-  local t = setvText(e, label, -w / 2, -h / 2 + (voff or 12), w, h, size, locked and C_HINT or C_TXT)
+  -- setvText 现在用 SetVerticalAlignment(Middle) 真正按控件矩形居中，不再依赖固定像素下移。
+  local t = setvText(e, label, -w / 2, -h / 2 + (voff or 0), w, h, size, locked and C_HINT or C_TXT, nil, true)
   if fn then
     e:registerEventHandler('button_action', function()
       local ok, err = pcall(fn)
@@ -285,20 +299,16 @@ local function setvBtn(parent, id, label, x, y, w, h, fn, size, locked, voff)
     end)
   end
   parent:addElement(e)
-  setvPaint[id] = { fill = fill, txt = t, locked = locked and true or false }
+  setvPaint[id] = lpButtonPaint(e, fill, t, locked)
+  if type(M.markScrollable) == 'function' then M.markScrollable(e, x, y, w, h) end
   return e
 end
--- 元素可能已被引擎回收（菜单重建过），所以和 lab_page 一样走 pcall。
 local function setvPaintBtn(id, on)
-  local p = setvPaint[id]
-  if not p then return end
-  pcall(function()
-    p.fill:SetRGBFromInt(on and C_ON or C_OFF)
-    p.txt:SetRGBFromInt(on and C_TXT_ON or (p.locked and C_HINT or C_TXT))
-  end)
+  lpSelectButton(setvPaint[id], on)
 end
 -- 老外的同值判断：数字按容差，字符串按字面。
 local function setvSame(a, b)
+  if a == b then return true end
   if type(a) == 'number' or type(b) == 'number' then
     return math.abs((tonumber(a) or -1) - (tonumber(b) or -2)) < 0.001
   end
@@ -311,8 +321,18 @@ end
 local setvJitUtil
 local function setvJit()
   if setvJitUtil ~= nil then return setvJitUtil or nil end
-  local ok, ju = pcall(require, 'jit.util')
-  setvJitUtil = (ok and type(ju) == 'table') and ju or false
+  -- otherwzm 202612251347 gfx [postmatch-hang]: require('jit.util') makes the mobile
+  -- loader look for a file that does not exist while WZM_Main holds a menu lock.
+  -- LuaJIT already exposes the module through package.loaded/preload; never hit disk/loader.
+  local p = rawget(_G, 'package')
+  local ld = type(p) == 'table' and p.loaded or nil
+  local pre = type(p) == 'table' and p.preload or nil
+  local ju = type(ld) == 'table' and ld['jit.util'] or nil
+  if type(ju) ~= 'table' and type(pre) == 'table' and type(pre['jit.util']) == 'function' then
+    ju = pre['jit.util']('jit.util')
+    if type(ju) == 'table' and type(ld) == 'table' then ld['jit.util'] = ju end
+  end
+  setvJitUtil = (type(ju) == 'table') and ju or false
   return setvJitUtil or nil
 end
 local function setvConstOf(fn, hex)
@@ -328,15 +348,16 @@ local function setvConstOf(fn, hex)
 end
 local setvGameNameCache = {}
 local function setvGameName(initName, hex)
-  local ck = initName .. '|' .. hex
-  local hit = setvGameNameCache[ck]
+  local byHex = setvGameNameCache[initName]
+  local hit = byHex and byHex[hex]
   if hit ~= nil then return hit or nil end
   local OP = rawget(_G, 'OPTIONS')
   local fn = type(OP) == 'table' and OP[initName] or nil
   -- OPTIONS 还没就绪时不缓存失败：等下一拍/下一次调用再解析。
   if type(fn) ~= 'function' then return nil end
   local name = setvConstOf(fn, hex)
-  setvGameNameCache[ck] = name or false
+  if not byHex then byHex = {} setvGameNameCache[initName] = byHex end
+  byHex[hex] = name or false
   return name
 end
 -- Dvar set/get 的键哈希随 build 变；只传解析出来的完整名字，不做任何拼接。
@@ -570,22 +591,17 @@ function M.buildSettingsInto(ov)
   local gfx = lab.rendererOptions or rawget(_G, 'ProjectWZMRendererOptions') or {}
   lab.rendererOptions = gfx
   setvPaint = {}
- local st = { name = tostring(rawget(_G, 'ProjectWZMLabPlayerName') or 'NextUser') }
- if st.name == '' then st.name = 'NextUser' end
- ov.id = 'labsettings'
-  -- 遮罩铺满整屏；页面自己不挂 button_action，所以点空白处不关闭（防误触）。
-  local bg = LUI.UIImage.new()
-  bg:SetAnchorsAndPosition(0, 0, 0, 0, 0, 0, 0, 0)
-  bg:SetRGBFromInt(0)
-  bg:SetAlpha(0.9)
-  ov:addElement(bg)
-  setvRect(ov, -1060, -500, 2120, 1000, C_PANEL, 0.97)
-  setvText(ov, '设置', -730, -488, 400, 56, 32, C_TXT, LUI.Alignment.Left)
-  setvText(ov, 'WZM Next Project · 点选即保存；画质项由后端统一应用', -730, -438, 1000, 28, 16, C_HINT, LUI.Alignment.Left)
-  setvBtn(ov, 'setv_x', 'X', 978, -486, 66, 66, setvClose, 26)
-  setvBtn(ov, 'setv_done', '完成', -1040, 392, 250, 84, setvClose, 29)
-  setvRect(ov, -782, -470, 2, 930, C_OFF, 0.9)
-  local containers, allRows, setvScaleTexts = {}, {}, {}
+  local st = { name = tostring(rawget(_G, 'ProjectWZMLabPlayerName') or 'NextUser') }
+  if st.name == '' then st.name = 'NextUser' end
+  ov.id = 'labsettings'
+  -- 与本地对局同一个原生页骨架：标题由 mobilegmsmenu 的原生 MenuTitle 显示（buildCfg 传「高级选项」），
+  -- 左栏 252 宽 + 右侧主卡，不再自己叠整屏遮罩和大标题。
+  setvRect(ov, -1080, -445, 252, 875, C_PANEL, 0.9)
+  setvRect(ov, -804, -445, 1884, 875, C_PANEL, 0.9)
+  local containers, setvScaleTexts = {}, {}
+  local rowsByKey, tabRows, rowSeen, rowOptIds, rowIKey = {}, {}, {}, {}, {}
+  local rowMade, scrollTop, scrollBars = {}, {}, {}
+  local SCROLL_STEP, SCROLL_VIS = 104, 7
   setvStepTexts = {}
   for i = 1, #STG_TABS do
     local c = fullscreen()
@@ -595,13 +611,11 @@ function M.buildSettingsInto(ov)
   end
 
   -- 当前值：rendererOptions -> 字符串档序号 -> 默认值。
+  local setvScaleCur
   local function setvVal(row)
     -- 自定义缩放的持久化真源是 ui_scale_pct：桥的 GFX 白名单把 uiScale 钉在 0.5~1，
     -- 100% 以上的值会被丢；百分比键是整数，重启用它还原，旧存档仍回落到 uiScale。
-    if row.key == 'uiScale' then
-      local pct = tonumber(gfx.ui_scale_pct)
-      if pct ~= nil then return pct / 100 end
-    end
+    if row.key == 'uiScale' then return setvScaleCur() / 100 end
     -- row.get：当前值的真源不在 gfx 里（陀螺仪/线程的权威是运行时全局），交给行自己回答。
     if type(row.get) == 'function' then
       local ok, g = pcall(row.get)
@@ -609,7 +623,7 @@ function M.buildSettingsInto(ov)
     end
     local v = gfx[row.key]
     if v == nil then
-      local idx = gfx['i_' .. row.key]
+      local idx = gfx[rowIKey[row]]
       if type(idx) == 'number' and row.opts and row.opts[idx] then v = row.opts[idx][1] end
     end
     if v == nil then v = row.def end
@@ -620,6 +634,12 @@ function M.buildSettingsInto(ov)
     local pct = math.floor((tonumber(v) or 1) * 100 + 0.5)
     if pct < STG_SCALE_MIN then pct = STG_SCALE_MIN elseif pct > STG_SCALE_MAX then pct = STG_SCALE_MAX end
     return pct
+  end
+  -- 所有缩放读数共用这一处：百分比优先，旧存档才回落 uiScale；避免绘制/加减用旧比率而正文用新比率。
+  setvScaleCur = function()
+    local pct = tonumber(gfx.ui_scale_pct)
+    if pct ~= nil then return setvPct(pct / 100) end
+    return setvPct(gfx.uiScale or 1)
   end
   -- 数值行（0.1 步进）：先夹到 [min,max]，再按 step 取整到 3 位小数，避免浮点累积。
   local function setvStepVal(row, raw)
@@ -636,24 +656,35 @@ function M.buildSettingsInto(ov)
   local function setvPaintRow(row)
     if row.scale then
       local t = setvScaleTexts[row]
-      if t then t:setText(tostring(setvPct(gfx[row.key])) .. '%') end
+      if not t then return end
+      local pct = setvScaleCur()
+      if rowSeen[row] == pct then return end
+      rowSeen[row] = pct
+      t:setText(tostring(pct) .. '%')
       return
     end
     if row.num then
       local t = setvStepTexts[row]
-      if t then pcall(function() t:setText(setvStepText(row, gfx[row.key])) end) end
+      if not t then return end
+      local txt = setvStepText(row, gfx[row.key])
+      if rowSeen[row] == txt then return end
+      rowSeen[row] = txt
+      pcall(t.setText, t, txt)
       return
     end
     local cur = setvVal(row)
+    -- 值没变就整行跳过；变了的行也只让 setvPaintBtn 对真正换色的按钮发 Set*.
+    if rowSeen[row] ~= nil and setvSame(rowSeen[row], cur) then return end
+    rowSeen[row] = cur
+    local ids = rowOptIds[row]
     for j = 1, #row.opts do
-      setvPaintBtn('setv_' .. row.key .. '_' .. j, setvSame(cur, row.opts[j][1]))
+      setvPaintBtn(ids[j], setvSame(cur, row.opts[j][1]))
     end
   end
   -- 同一个键可能有两行（界面缩放的六档快捷值 + 自定义行），点任一行都要同步另一行。
   local function setvPaintKey(key)
-    for i = 1, #allRows do
-      if allRows[i].key == key then setvPaintRow(allRows[i]) end
-    end
+    local rs = rowsByKey[key]
+    if rs then for i = 1, #rs do setvPaintRow(rs[i]) end end
   end
   local function setvApply(row, value)
     -- 唯一真源：rendererOptions[key]（+ i_<key> 序号，字符串档用）。置 pendingSettings 后，
@@ -663,8 +694,9 @@ function M.buildSettingsInto(ov)
     if row.key == 'uiScale' then gfx.ui_scale_pct = math.floor((tonumber(value) or 1) * 100 + 0.5) end
     if row.alias then gfx[row.alias] = value end
     if row.opts then
+      local ik = rowIKey[row]
       for j = 1, #row.opts do
-        if setvSame(row.opts[j][1], value) then gfx['i_' .. row.key] = j break end
+        if setvSame(row.opts[j][1], value) then gfx[ik] = j break end
       end
     end
     lab.pendingSettings = true
@@ -692,40 +724,41 @@ function M.buildSettingsInto(ov)
       if not ok then rawset(_G, 'ProjectWZMPageError', 'settings-apply:' .. tostring(err)) end
     end
     setvPaintKey(row.key)
+    return row
   end
   -- 行高：默认 84/76（beta8 手感）；10 行以上按行数压缩，保证最后一行和注释都留在面板内。
   -- 显示页并入「界面」后 7 行（84/76，末行下沿 y=188），离页脚 y=392 还有余量；
   -- 细节页 10 行（76/66）；以后加行会自动再压，不低于 56px（上游 21 行的页签压到 37px，
   -- 56px 在 1080p 基准下仍能稳定点中）。
-  local function setvMetrics(n)
-    if n >= 10 then
-      local step = math.min(76, math.floor(872 / n))
-      if step < 56 then step = 56 end
-      local bh = step - 10
-      return step, bh, math.max(28, bh - 26), (n >= 12) and 13 or 14
-    end
-    return 84, 76, 42, 15
+  -- Fixed generous metrics. Pages with more than seven rows scroll in whole rows instead of shrinking targets.
+  local function setvMetrics(_)
+    return SCROLL_STEP, 92, 47, 18
   end
   -- 一行 = 左边选项名（+行下小字）+ 右边一整条分段按钮。
   local function setvRow(parent, row, y, bh, noteY, noteSize)
     local locked = row.lock ~= nil
-    setvText(parent, row.label, -730, y + 4, 300, 36, 22, locked and C_HINT or C_DIM, LUI.Alignment.Left)
+    local made = {}
+    local function add(e) made[#made + 1] = e end
+    add(setvText(parent, row.label, -730, y + 4, 310, 42, 25, locked and C_HINT or C_DIM, LUI.Alignment.Left))
     local note = row.lock or row.note
-    if note then setvText(parent, note, -730, y + (noteY or 42), 320, 26, noteSize or 15, C_HINT, LUI.Alignment.Left) end
-    local n, gap, x0, total = #row.opts, 8, -400, 1430
+    if note then add(setvText(parent, note, -730, y + (noteY or 47), 330, 32, noteSize or 18, C_HINT, LUI.Alignment.Left)) end
+    local n, gap, x0, total = #row.opts, 8, -390, 1340
     local w = math.floor((total - gap * (n - 1)) / n)
-    local fs = (n > 6) and 18 or 21
-    local h = bh or 76
+    local fs = (n > 6) and 20 or 23
+    local h = bh or 92
+    local ids = {}
     for i = 1, n do
       local opt, key = row.opts[i], 'setv_' .. row.key .. '_' .. i
+      ids[i] = key
       local x = x0 + (i - 1) * (w + gap)
       if locked then
-        setvBtn(parent, key, opt[2], x, y, w, h, nil, fs, true)
+        add(setvBtn(parent, key, opt[2], x, y, w, h, nil, fs, true))
       else
-        setvBtn(parent, key, opt[2], x, y, w, h, function() setvApply(row, opt[1]) end, fs)
+        add(setvBtn(parent, key, opt[2], x, y, w, h, function() setvApply(row, opt[1]) end, fs))
       end
     end
-    allRows[#allRows + 1] = row
+    rowOptIds[row] = ids
+    return made
   end
   -- 自定义界面缩放行：左侧名称+说明，右侧自绘「－ 数值 ＋」三个按钮。
   -- 不走 opts：值直接写 gfx.uiScale，并清掉过期的 i_uiScale 快捷档序号；
@@ -736,12 +769,16 @@ function M.buildSettingsInto(ov)
     local v = pct / 100
     gfx[row.key] = v
     gfx.ui_scale_pct = pct
-    gfx['i_' .. row.key] = nil
-    for i = 1, #allRows do
-      local r = allRows[i]
-      if r.key == row.key and r.opts then
-        for j = 1, #r.opts do
-          if setvSame(r.opts[j][1], v) then gfx['i_' .. row.key] = j break end
+    local ik = rowIKey[row]
+    gfx[ik] = nil
+    local rs = rowsByKey[row.key]
+    if rs then
+      for i = 1, #rs do
+        local r = rs[i]
+        if r.opts then
+          for j = 1, #r.opts do
+            if setvSame(r.opts[j][1], v) then gfx[ik] = j break end
+          end
         end
       end
     end
@@ -749,105 +786,207 @@ function M.buildSettingsInto(ov)
     setvPaintKey(row.key)
   end
   local function setvScaleRow(parent, row, y, bh, noteY, noteSize)
-    setvText(parent, row.label, -730, y + 4, 300, 36, 22, C_DIM, LUI.Alignment.Left)
-    if row.note then setvText(parent, row.note, -730, y + (noteY or 42), 320, 26, noteSize or 15, C_HINT, LUI.Alignment.Left) end
-    local h = bh or 76
-    local bw, vw, gap = 160, 280, 10
-    local x0 = 1030 - (bw * 2 + vw + gap * 2)
-    setvBtn(parent, 'setv_' .. row.key .. '_dec', '－', x0, y, bw, h, function()
-      setvScaleSet(row, setvPct(gfx[row.key]) - STG_SCALE_STEP)
-    end, 26)
-    setvBtn(parent, 'setv_' .. row.key .. '_val', tostring(setvPct(gfx[row.key])) .. '%', x0 + bw + gap, y, vw, h, function()
+    local made = {}
+    local function add(e) made[#made + 1] = e end
+    add(setvText(parent, row.label, -730, y + 4, 310, 42, 25, C_DIM, LUI.Alignment.Left))
+    if row.note then add(setvText(parent, row.note, -730, y + (noteY or 47), 330, 36, noteSize or 18, C_HINT, LUI.Alignment.Left)) end
+    local h = bh or 92
+    local bw, vw, gap = 170, 280, 10
+    local x0 = 966 - (bw * 2 + vw + gap * 2)
+    add(setvBtn(parent, 'setv_' .. row.key .. '_dec', '－', x0, y, bw, h, function()
+      setvScaleSet(row, setvScaleCur() - STG_SCALE_STEP)
+    end, 28))
+    add(setvBtn(parent, 'setv_' .. row.key .. '_val', tostring(setvScaleCur()) .. '%', x0 + bw + gap, y, vw, h, function()
       setvScaleSet(row, 100)
-    end, 24)
-    setvScaleTexts[row] = setvPaint['setv_' .. row.key .. '_val'].txt
-    setvBtn(parent, 'setv_' .. row.key .. '_inc', '＋', x0 + bw + vw + gap * 2, y, bw, h, function()
-      setvScaleSet(row, setvPct(gfx[row.key]) + STG_SCALE_STEP)
-    end, 26)
-    allRows[#allRows + 1] = row
+    end, 26))
+    setvScaleTexts[row] = setvPaint['setv_' .. row.key .. '_val'].text
+    add(setvBtn(parent, 'setv_' .. row.key .. '_inc', '＋', x0 + bw + vw + gap * 2, y, bw, h, function()
+      setvScaleSet(row, setvScaleCur() + STG_SCALE_STEP)
+    end, 28))
+    return made
   end
   -- 数值行：左侧名称+说明，右侧「－ 数值 ＋」，和自定义界面缩放同一套几何。
   -- 值直接写 gfx[row.key]（走 setvApply），点中间数字恢复 row.def。
   local function setvStepRow(parent, row, y, bh, noteY, noteSize)
-    setvText(parent, row.label, -730, y + 4, 300, 36, 22, C_DIM, LUI.Alignment.Left)
-    if row.note then setvText(parent, row.note, -730, y + (noteY or 42), 320, 26, noteSize or 15, C_HINT, LUI.Alignment.Left) end
-    local h = bh or 76
-    local bw, vw, gap = 160, 280, 10
-    local x0 = 1030 - (bw * 2 + vw + gap * 2)
+    local made = {}
+    local function add(e) made[#made + 1] = e end
+    add(setvText(parent, row.label, -730, y + 4, 310, 42, 25, C_DIM, LUI.Alignment.Left))
+    if row.note then add(setvText(parent, row.note, -730, y + (noteY or 47), 330, 36, noteSize or 18, C_HINT, LUI.Alignment.Left)) end
+    local h = bh or 92
+    local bw, vw, gap = 170, 280, 10
+    local x0 = 966 - (bw * 2 + vw + gap * 2)
     local id = 'setv_' .. row.key
-    setvBtn(parent, id .. '_dec', '－', x0, y, bw, h, function()
+    add(setvBtn(parent, id .. '_dec', '－', x0, y, bw, h, function()
       setvApply(row, setvStepVal(row, gfx[row.key]) - row.num.step)
-    end, 26)
-    setvBtn(parent, id .. '_val', setvStepText(row, gfx[row.key]), x0 + bw + gap, y, vw, h, function()
+    end, 28))
+    add(setvBtn(parent, id .. '_val', setvStepText(row, gfx[row.key]), x0 + bw + gap, y, vw, h, function()
       setvApply(row, row.def)
-    end, 24)
-    setvStepTexts[row] = setvPaint[id .. '_val'].txt
-    setvBtn(parent, id .. '_inc', '＋', x0 + bw + vw + gap * 2, y, bw, h, function()
+    end, 26))
+    setvStepTexts[row] = setvPaint[id .. '_val'].text
+    add(setvBtn(parent, id .. '_inc', '＋', x0 + bw + vw + gap * 2, y, bw, h, function()
       setvApply(row, setvStepVal(row, gfx[row.key]) + row.num.step)
-    end, 26)
-    allRows[#allRows + 1] = row
+    end, 28))
+    return made
   end
   local setvShow   -- 行建好之后才有值；页签回调只在点击时用它
+  -- 左栏与主卡同高（875）：8 个 88px 页签从 -431 起，步进 95（约 7px 空隙）；完成 88px 贴底。
   for i = 1, #STG_TABS do
     local t = STG_TABS[i]
-    setvBtn(ov, 'setv_tab_' .. t[1], t[2], -1040, -460 + (i - 1) * 100, 250, 86,
+    setvBtn(ov, 'setv_tab_' .. t[1], t[2], -1068, -431 + (i - 1) * 95, 228, 88,
       function() setvShow(t[1]) end, 26)
   end
+  setvBtn(ov, 'setv_done', '完成', -1068, 332, 228, 88, setvClose, 26)
   for _, tab in ipairs({ 'display', 'image', 'detail', 'adv', 'kbm' }) do
     local rows = STG_ROWS[tab]
+    tabRows[tab] = {}
+    rowMade[tab] = {}
+    scrollTop[tab] = 0
     local step, bh, noteY, noteSize = setvMetrics(#rows)
     for i = 1, #rows do
       local row = rows[i]
       local y = -392 + (i - 1) * step
       if row.scale then
-        setvScaleRow(containers[tab], row, y, bh, noteY, noteSize)
+        rowMade[tab][i] = setvScaleRow(containers[tab], row, y, bh, noteY, noteSize)
       elseif row.num then
-        setvStepRow(containers[tab], row, y, bh, noteY, noteSize)
+        rowMade[tab][i] = setvStepRow(containers[tab], row, y, bh, noteY, noteSize)
       else
-        setvRow(containers[tab], row, y, bh, noteY, noteSize)
+        rowMade[tab][i] = setvRow(containers[tab], row, y, bh, noteY, noteSize)
       end
+      local same = rowsByKey[row.key]
+      if same then same[#same + 1] = row else rowsByKey[row.key] = { row } end
+      local bucket = tabRows[tab]
+      bucket[#bucket + 1] = row
+      rowIKey[row] = 'i_' .. row.key
+    end
+  end
+
+  -- Viewport: only complete rows inside [-392, 376] are visible; the rest are moved off-screen.
+  local function setvRenderScroll(tab)
+    local rows = rowMade[tab]
+    if not rows then return end
+    local n, top = #rows, scrollTop[tab] or 0
+    if n <= SCROLL_VIS then return end
+    if top > n - SCROLL_VIS then top = n - SCROLL_VIS elseif top < 0 then top = 0 end
+    scrollTop[tab] = top
+    for i = 1, n do
+      local vis = i > top and i <= top + SCROLL_VIS
+      local dy = vis and (-top * SCROLL_STEP) or 2200
+      local els = rows[i]
+      for j = 1, #els do
+        if type(M.setScrollShift) == 'function' then M.setScrollShift(els[j], dy, vis) end
+      end
+    end
+    local sb = scrollBars[tab]
+    if sb then
+      local maxTop = math.max(1, n - SCROLL_VIS)
+      if sb.up.pc then
+        lpSelectButton(sb.up, top > 0, top == 0)
+        lpSelectButton(sb.down, top < maxTop, top == maxTop)
+      else
+        pcall(lpSetFillRGB, sb.up.fill, top > 0 and C_ON or C_OFF)
+        pcall(lpSetFillRGB, sb.down.fill, top < maxTop and C_ON or C_OFF)
+      end
+      local th = math.max(72, math.floor(460 * SCROLL_VIS / n))
+      local ty = -238 + math.floor((460 - th) * top / maxTop)
+      pcall(sb.thumb.SetAnchorsAndPosition, sb.thumb, 0.5, 0.5, 0.5, 0.5, px(1021), px(1039), px(ty + YOFF), px(ty + th + YOFF))
+    end
+  end
+  local function setvScrollBy(tab, delta)
+    local rows = rowMade[tab]
+    if not rows or #rows <= SCROLL_VIS then return false end
+    local old = scrollTop[tab] or 0
+    local nt = math.max(0, math.min(#rows - SCROLL_VIS, old + delta))
+    if nt == old then return false end
+    scrollTop[tab] = nt
+    setvRenderScroll(tab)
+    return true
+  end
+  for _, tab in ipairs({ 'display', 'image', 'detail', 'adv', 'kbm' }) do
+    if #rowMade[tab] > SCROLL_VIS then
+      local box = containers[tab]
+      local up = setvBtn(box, 'setv_scroll_up_' .. tab, '▲', 984, -388, 70, 126, function() setvScrollBy(tab, -1) end, 27)
+      local down = setvBtn(box, 'setv_scroll_down_' .. tab, '▼', 984, 250, 70, 126, function() setvScrollBy(tab, 1) end, 27)
+      local track = setvRect(box, 1021, -238, 18, 460, C_OFF, 0.85)
+      local thumb = setvRect(box, 1023, -238, 14, 180, C_ON, 1)
+      scrollBars[tab] = { up = setvPaint['setv_scroll_up_' .. tab], down = setvPaint['setv_scroll_down_' .. tab], track = track, thumb = thumb }
     end
   end
 
   -- 键鼠页脚注：两句必须在页面上说清（改完回大厅再进对局；默认关是为了稳定性）。
   do
     local box = containers.kbm
-    setvText(box, '改完回大厅再进对局：设置提交后才会把键位/灵敏度交给键鼠模块。', -730, -30, 1700, 30, 19, C_HINT, LUI.Alignment.Left)
-    setvText(box, '键鼠默认关闭，避免影响稳定性；异常时把「启用键鼠」关掉、重进大厅即可。', -730, 12, 1700, 30, 19, C_HINT, LUI.Alignment.Left)
-    setvText(box, '本页只写设置文件里的 gfx 数值，不在设置页里注入任何原生 hook。', -730, 54, 1700, 30, 19, C_HINT, LUI.Alignment.Left)
+    setvText(box, '改完回大厅再进对局：设置提交后才会把键位/灵敏度交给键鼠模块。', -730, 40, 1680, 34, 21, C_HINT, LUI.Alignment.Left)
+    setvText(box, '键鼠默认关闭，避免影响稳定性；异常时把「启用键鼠」关掉、重进大厅即可。', -730, 86, 1680, 34, 21, C_HINT, LUI.Alignment.Left)
+    setvText(box, '本页只写设置文件里的 gfx 数值，不在设置页里注入任何原生 hook。', -730, 132, 1680, 34, 21, C_HINT, LUI.Alignment.Left)
   end
 
   -- 键位页：21 个动作；两列 × 每列 11 行，行高 56px（>=44px 稳定可点）、行距 68。
-  -- 点一行在候选键之间循环（Mouse1/Mouse2/W/A/S/D/Space/Ctrl/Shift/F/G/V/Tab/None），
-  -- 只改当前动作：gfx['kbm_'..action] = 数值键码（None = -1），立即刷新本行文字。
+  -- 点一行在 STG_KBM_KEYS 全部候选（含默认键、鼠标3–5/滚轮、None、Default）间循环；
+  -- gfx['kbm_'..action] = 数值键码。选中已占用的键会解除冲突动作，并立即刷新受影响的行。
   do
     local box = containers.keys
     local PER, colw, gapx, y0, step, bh = 11, 850, 20, -392, 68, 56
+    local keyName, keyIndex, nameIndex, kbmRows = {}, {}, {}, {}
+    for i = 1, #STG_KBM_KEYS do
+      local k = STG_KBM_KEYS[i]
+      keyName[k[1]] = k[2]
+      keyIndex[k[1]] = i
+      nameIndex[k[2]] = i
+    end
+    local kbmLabel, kbmDef, kbmPaint, kbmBoundTo = {}, {}
     local function kbmShow(act, def)
       local code = tonumber(gfx['kbm_' .. act])
-      if code ~= nil then
-        for i = 1, #STG_KBM_KEYS do
-          if STG_KBM_KEYS[i][1] == code then return STG_KBM_KEYS[i][2] end
-        end
-        return 'None'
-      end
-      -- 没改过：显示 kbm.js 的多键默认文本（与 ACT 逐项一致，测试会对账）。
+      if code ~= nil and code ~= 1000 then return keyName[code] or 'None' end
+      -- 没改过或选了 Default：显示 kbm.js 的多键默认文本（与 ACT 逐项一致，测试会对账）。
       return def .. '（默认）'
+    end
+    kbmPaint = function(act)
+      local p = setvPaint['setv_key_' .. act]
+      if p then pcall(p.text.setText, p.text, kbmLabel[act] .. '  ' .. kbmShow(act, kbmDef[act])) end
+    end
+    kbmBoundTo = function(other, token)
+      local c = tonumber(gfx['kbm_' .. other])
+      if c ~= nil and c ~= 1000 then
+        if c < 0 then return false end
+        local nm = keyName[c]
+        return nm ~= nil and nm:lower() == token
+      end
+      -- nil 或 Default(1000)：运行时都使用该动作的完整默认多键。
+      for w in tostring(kbmDef[other]):gmatch('[^,]+') do if w:lower() == token then return true end end
+      return false
     end
     local function kbmNext(act, def)
       local code = tonumber(gfx['kbm_' .. act])
       local idx
-      if code ~= nil then
-        for i = 1, #STG_KBM_KEYS do if STG_KBM_KEYS[i][1] == code then idx = i break end end
+      if code ~= nil and code ~= 1000 then
+        idx = keyIndex[code]
       else
-        -- 没改过：从默认绑定的第一个键开始；它的键名不在候选里就从第一个候选开始。
+        -- 没改过/已恢复默认：从默认绑定的第一个键开始；Default 也可用作回退起点。
         local first = tostring(def):match('^[^,]+') or ''
-        for i = 1, #STG_KBM_KEYS do if STG_KBM_KEYS[i][2] == first then idx = i break end end
+        idx = nameIndex[first] or keyIndex[1000]
       end
       local n = #STG_KBM_KEYS
       local pick = idx and (idx % n) + 1 or 1
+      local chosen = STG_KBM_KEYS[pick][1]
+      local token = STG_KBM_KEYS[pick][2]:lower()
+      local r = kbmRows[act]
+      if not r then r = { key = 'kbm_' .. act }; kbmRows[act] = r end
+      -- 一个物理键不能同时触发多个动作。新绑定若占用其他动作的键（显式绑定或默认多键之一），
+      -- 明确把对方置为 None 并刷新其行；None/Default 不清别人。真实按键和存储都只有一个归属。
+      if chosen ~= -1 and chosen ~= 1000 then
+        for j = 1, #STG_KBM_ACTIONS do
+          local other = STG_KBM_ACTIONS[j][1]
+          if other ~= act and kbmBoundTo(other, token) then
+            local orow = kbmRows[other]
+            if not orow then orow = { key = 'kbm_' .. other }; kbmRows[other] = orow end
+            setvApply(orow, -1)
+            kbmPaint(other)
+          end
+        end
+      end
       -- 沿用 setvApply：只写 gfx 数值 + pendingSettings（不碰任何原生接口）。
-      setvApply({ key = 'kbm_' .. act }, STG_KBM_KEYS[pick][1])   -- None = -1
+      setvApply(r, chosen)
+      kbmPaint(act)
     end
     for i = 1, #STG_KBM_ACTIONS do
       local a = STG_KBM_ACTIONS[i]
@@ -855,13 +994,12 @@ function M.buildSettingsInto(ov)
       local x = -730 + col * (colw + gapx)
       local y = y0 + r * step
       local id = 'setv_key_' .. a[1]
+      kbmLabel[a[1]], kbmDef[a[1]] = a[2], a[3]
       setvBtn(box, id, a[2] .. '  ' .. kbmShow(a[1], a[3]), x, y, colw, bh, function()
         kbmNext(a[1], a[3])
-        local p = setvPaint[id]
-        if p then pcall(function() p.txt:setText(a[2] .. '  ' .. kbmShow(a[1], a[3])) end) end
-      end, 20, nil, 4)
+      end, 20)
     end
-    setvText(box, '点按一行循环候选键：Mouse1 → Mouse2 → W → A → S → D → Space → Ctrl → Shift → F → G → V → Tab → None（不绑定）',
+    setvText(box, '点按循环全部候选键；占用其他动作的键时自动解除对方；Default 恢复该动作默认，None 不绑定。',
       -730, y0 + PER * step, 1760, 28, 18, C_HINT, LUI.Alignment.Left)
   end
 
@@ -869,7 +1007,7 @@ function M.buildSettingsInto(ov)
   -- 泵把它发成 'export-logs:'，harness 的 labExportLogs() 负责落盘。
   do
     local box = containers.adv
-    local y = -392 + #STG_ROWS.adv * 84
+    local y = -392 + #STG_ROWS.adv * SCROLL_STEP
     setvText(box, '导出日志', -730, y + 4, 300, 36, 22, C_DIM, LUI.Alignment.Left)
     -- 文件位置写死在界面上：崩溃的是别人时，唯一要跟他要的就是这个文件。
     setvText(box, '写 Download/WZM-logs.txt（没权限就落到媒体目录）', -730, y + 42, 330, 26, 15, C_HINT, LUI.Alignment.Left)
@@ -878,7 +1016,7 @@ function M.buildSettingsInto(ov)
       local lb = rawget(_G, 'ProjectWZMLocalCustomization')
       if type(lb) ~= 'table' then return end
       lb.exportLogs = true
-      pcall(function() expTip:setText('已排队：1 秒后写到 Download/WZM-logs.txt') end)
+      pcall(expTip.setText, expTip, '已排队：1 秒后写到 Download/WZM-logs.txt')
     end, 21)
   end
 
@@ -922,10 +1060,36 @@ function M.buildSettingsInto(ov)
   setvText(ca, 'WZM Recomp：基于该版本深度优化打造。开发者：Takure', -730, 108, 1700, 36, 20, C_TXT, LUI.Alignment.Left)
   setvText(ca, 'WZM-yueye(pro): 参考一些功能。开发者：月野枫溪', -730, 150, 1700, 36, 20, C_TXT, LUI.Alignment.Left)
   setvText(ca, 'WZM工具箱：参考一些功能。开发者：Iris', -730, 192, 1700, 36, 20, C_TXT, LUI.Alignment.Left)
+  setvText(ca, 'WZM3.10-KSR（iOS）：参考 iOS 版实现。作者：KingSoftRain', -730, 234, 1700, 36, 20, C_TXT, LUI.Alignment.Left)
+  local function setvVisible(c, on)
+    if c then pcall(c.SetVisible, c, on and true or false) end
+  end
+  local shownTab
   setvShow = function(name)
-    for k, c in pairs(containers) do setVisible(c, k == name) end
-    for i = 1, #STG_TABS do setvPaintBtn('setv_tab_' .. STG_TABS[i][1], STG_TABS[i][1] == name) end
-    for i = 1, #allRows do setvPaintRow(allRows[i]) end
+    if shownTab == name then return end
+    local prev = shownTab
+    if prev then
+      setvVisible(containers[prev], false)
+    else
+      for i = 1, #STG_TABS do
+        local k = STG_TABS[i][1]
+        if k ~= name then setvVisible(containers[k], false) end
+      end
+    end
+    setvVisible(containers[name], true)
+    setvPaintBtn('setv_tab_' .. name, true)
+    if prev then setvPaintBtn('setv_tab_' .. prev, false) end
+    local rr = tabRows[name]
+    if rr then for i = 1, #rr do setvPaintRow(rr[i]) end end
+    if type(M.registerScroll) == 'function' then
+      if rowMade[name] and #rowMade[name] > SCROLL_VIS then
+        M.registerScroll('labsettings', -790, -392, 1850, 768, SCROLL_STEP, function(dd) setvScrollBy(name, dd) end)
+        setvRenderScroll(name)
+      else
+        M.unregisterScroll('labsettings')
+      end
+    end
+    shownTab = name
   end
   setvShow('display')
 
@@ -934,6 +1098,10 @@ function M.buildSettingsInto(ov)
   for _, ev in ipairs({ 'back', 'menu_back', 'ui_back', 'menu_backbutton', 'on_back' }) do
     pcall(function() ov:registerEventHandler(ev, function() setvClose() return true end) end)
   end
+  -- nativeBase 的 MobileBackButton 和本地对局页同一个按钮：绑成同一个 setvClose，
+  -- 否则它的默认行为只把菜单出栈，会先出现空大厅再等引擎自己重建。
+  local nb = findById(ov, 'MobileBackButton')
+  if nb then pcall(function() nb:registerEventHandler('button_action', function() setvClose() return true end) end) end
   setvOv, setvAttached = ov, true
   return ov
 end
@@ -942,12 +1110,12 @@ end
 -- MenuBuilder.registerType('labcfgmenu', M.buildCfg) + RequestAddMenu。
 -- 「把一层 UIElement 塞进大厅菜单」的 overlay 在这个版本的大厅上挂不住（点了没反应），
 -- 所以入口回到菜单页，内容换成这里的新版选项。
-function M.buildCfg(controller)
+function M.buildCfg(controller, closeLayer)
   -- 骨架用 lab_page 的原生页（mobilegmsmenu）：它已经清掉原生卡片/确认键，
   -- 是本地对局页那条验证过的路径，别在这里再拼一份。
   local menu
   if type(M.nativeBase) == 'function' then
-    local ok, m = pcall(M.nativeBase, controller, '设置')
+    local ok, m = pcall(M.nativeBase, controller, '高级选项')
     if ok and m then menu = m end
   end
   if not menu then
@@ -956,5 +1124,11 @@ function M.buildCfg(controller)
   end
   if not menu then return nil end
   menu.id = 'labcfgpage'
-  return M.buildSettingsInto(menu)
+  local page = M.buildSettingsInto(menu)
+  setvCloseLayer = type(closeLayer) == 'function' and closeLayer or nil
+  return page
+end
+
+function M.openSettingsLayer(owner)
+  return M.mountPage(owner, function(close) return M.buildCfg(0, close) end)
 end

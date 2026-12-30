@@ -55,18 +55,22 @@ local function hideW(w)                           -- gfx.lua:1315-1323
   if w[f[1]] then pcall(w[f[1]],w,f[2]) end
  end
 end
--- 页面模块：源码内嵌在引导体里（ProjectWZMPageSource），第一次用到时编译一次，之后缓存。
+-- 只在模块完成初始化后释放入口参数，失败时仍保留可诊断的页面源码。
 -- 选项页 / 本地对局页 / 大厅卡片入口都走这一个，不再各写一份 loadstring。
 function Lab.pageModule()
  local m=rawget(_G,'ProjectWZMPageModule')
  if type(m)=='table' then return m end
  local src=rawget(_G,'ProjectWZMPageSource')
  if type(src)~='string' then return nil end
- local f=loadstring(src)
- if not f then return nil end
+ local f,err=loadstring(src,'@wzm_page.lua')
+ if not f then
+  rawset(_G,'ProjectWZMPageError',tostring(err):sub(1,240))
+  return nil
+ end
  local ok,mod=pcall(f)
  if not ok or type(mod)~='table' then return nil end
  rawset(_G,'ProjectWZMPageModule',mod)
+ rawset(_G,'ProjectWZMPageSource',nil)
  return mod
 end
 function Lab.hideHub(top)                         -- gfx.lua:1311-1327
@@ -113,32 +117,40 @@ function LabHud.want()
 end
 
 -- 战区分支排版。返回 true = 认出了 BR HUD（顺便说明引擎没给主机版 BR HUD，只有排版可改）。
-function LabHud.brLayout(root)
-  local fs = root and root.static and root.static.fullscreen
-  if not fs then
-    local function find(e, id, d)
-      if d > 3 or not e then return nil end
-      if tostring(e.id) == id then return e end
-      local c = e:getFirstChild()
-      while c do
-        local r = find(c, id, d + 1)
-        if r then return r end
-        c = c:getNextSibling()
-      end
-      return nil
-    end
-    fs = root and find(root, 'fullscreen', 0)
-  end
-  if not fs then return false end
-  local kids = {}
-  local c = fs:getFirstChild()
+local function brFind(e, id, d)
+  if d > 3 or not e then return nil end
+  if tostring(e.id) == id then return e end
+  local c = e:getFirstChild()
   while c do
-    local id = tostring(c.id)
-    if kids[id] == nil then kids[id] = c end
+    local r = brFind(c, id, d + 1)
+    if r then return r end
     c = c:getNextSibling()
   end
-  if kids.BRMinimapWrapper == nil then return false end          -- 不是 BR HUD
-  local ok, _, _, RW, RH = pcall(function() return LUI.primaryRoot:getRect() end)
+  return nil
+end
+
+function LabHud.brLayout(root)
+  -- 同一 HUD root 的子树不会每拍变化：第一次找到 BRMinimapWrapper 后缓存 kids 表；
+  -- 重建 HUD 会换 root，Key 自然失效（同时 tick 里也显式清一次）。
+  local kids = LabHud.brKids
+  if not kids or LabHud.brKidsRoot ~= root then
+    local fs = root and root.static and root.static.fullscreen
+    if not fs then fs = root and brFind(root, 'fullscreen', 0) end
+    if not fs then return false end
+    local m = {}
+    local c = fs:getFirstChild()
+    while c do
+      local id = tostring(c.id)
+      if m[id] == nil then m[id] = c end
+      c = c:getNextSibling()
+    end
+    if m.BRMinimapWrapper == nil then return false end
+    LabHud.brKidsRoot, LabHud.brKids = root, m
+    kids = m
+  end
+  local PR = LUI.primaryRoot
+  if not PR then return false end
+  local ok, _, _, RW, RH = pcall(PR.getRect, PR)
   if not ok or not RH or RH <= 0 then return false end
   local k = RH / 1080
   local vw = RW / k
@@ -149,15 +161,13 @@ function LabHud.brLayout(root)
       -- SetScale(d)：按中心放大 1+d。只写一次，之后不再碰。
       if e._wzmScale ~= sc and e.SetScale then pcall(e.SetScale, e, sc - 1) e._wzmScale = sc end
       if p[2] then
-        local ok2, x1, y1, x2, y2 = pcall(function() return e:getRect() end)   -- getRect 是没缩放的框
+        local ok2, x1, y1, x2, y2 = pcall(e.getRect, e)   -- getRect 是没缩放的框
         if ok2 and x1 then
           local w, h = (x2 - x1) / k, (y2 - y1) / k
           local wl, wt = p[2] + w * sc / 2 - w / 2, p[3] + h * sc / 2 - h / 2
           if math.abs(x1 / k - wl) > 2 or math.abs(y1 / k - wt) > 2 then
             local l, t = wl - vw / 2, wt - 540
-            pcall(function()
-              e:SetAnchorsAndPosition(0.5, 0.5, 0.5, 0.5, l * _1080p, (l + w) * _1080p, t * _1080p, (t + h) * _1080p)
-            end)
+            pcall(e.SetAnchorsAndPosition, e, 0.5, 0.5, 0.5, 0.5, l * _1080p, (l + w) * _1080p, t * _1080p, (t + h) * _1080p)
           end
         end
       end
@@ -170,11 +180,29 @@ function LabHud.brLayout(root)
   return true
 end
 
+-- otherwzm 202612251347 [hudfree]: LUI has a fixed element pool; references to the old HUD's
+-- BR children prevent collection when spectating recreates the HUD. Drop only our cached
+-- references after the engine closes it, then collect before the next HUD is allocated.
+function LabHud.release()
+  LabHud.brKidsRoot, LabHud.brKids = nil, nil
+  collectgarbage('collect')
+end
+
 -- CreateHud 只包一次。只在这一个调用期间把 IsTouchEnabled 当 false，之后原样恢复。
 function LabHud.install()
   local lui = rawget(_G, 'LUI')
   local HM = type(lui) == 'table' and lui.HudManager or nil
   if type(HM) ~= 'table' or type(HM.CreateHud) ~= 'function' then return false end
+  if not rawget(HM, '_labClose') and type(HM.CloseHud) == 'function' then
+    local close = HM.CloseHud
+    rawset(HM, '_labClose', close)
+    HM.CloseHud = function(self, ...)
+      local had = (self ~= nil and (self.hud ~= nil or self.activeHud ~= nil or self.activeHUD ~= nil))
+        or LabHud.brKidsRoot ~= nil
+      close(self, ...)
+      if had then LabHud.release() end
+    end
+  end
   if rawget(HM, '_labCreate') then return true end
   local orig = HM.CreateHud
   rawset(HM, '_labCreate', orig)
@@ -203,13 +231,13 @@ function LabHud.tick(inMenu)
   LabHud.on = want
   local C = rawget(_G, 'CONDITIONS')
   if type(C) ~= 'table' or type(C.InGame) ~= 'function' then
-   if LabHud.note ~= 'no-conditions' then LabHud.note = 'no-conditions' rawset(_G, '__labHudNote', 'w=' .. tostring(want) .. ';no-conditions') end
+   if LabHud.note ~= 'no-conditions' then LabHud.note = 'no-conditions' LabHud.noteWant=nil LabHud.noteHm=nil LabHud.noteHid=nil LabHud.noteMenu=nil LabHud.noteCalm=nil rawset(_G, '__labHudNote', 'w=' .. tostring(want) .. ';no-conditions') end
    return
   end
   local ok, inGame = pcall(C.InGame)
   if not ok or not inGame then
-   if LabHud.note ~= 'out' then LabHud.note = 'out' rawset(_G, '__labHudNote', 'w=' .. tostring(want) .. ';out') end
-   LabHud.built = nil LabHud.calm = 0 LabHud.consoleBuilt = nil return
+   if LabHud.note ~= 'out' then LabHud.note = 'out' LabHud.noteWant=nil LabHud.noteHm=nil LabHud.noteHid=nil LabHud.noteMenu=nil LabHud.noteCalm=nil rawset(_G, '__labHudNote', 'w=' .. tostring(want) .. ';out') end
+   LabHud.builtWant = nil LabHud.builtHm = nil LabHud.brKidsRoot = nil LabHud.brKids = nil LabHud.calm = 0 LabHud.consoleBuilt = nil return
   end
   local HM = rawget(_G, 'LUI').HudManager
   local okI, hm = pcall(HM.GetInstance)
@@ -217,12 +245,18 @@ function LabHud.tick(inMenu)
   hm = okI and hm or nil
   local h = hm and (hm.activeHud or hm.activeHUD)
   local hid = h and tostring(h.id) or ''
-  local key = tostring(want) .. tostring(hm)
   -- 一次性现场证据：局内哪一步不满足（CONDITIONS / HudManager / 当前 HUD id / 重建计数）。
-  -- 由泵带回日志，出包后 adb 直接读；状态不变不重复写。
-  local note = 'w=' .. tostring(want) .. ';g=1;hm=' .. tostring(hm ~= nil) .. ';id=' .. hid ..
-   ';m=' .. tostring(inMenu and true or false) .. ';c=' .. tostring(LabHud.calm)
-  if LabHud.note ~= note then LabHud.note = note rawset(_G, '__labHudNote', note) end
+  -- 由泵带回日志，出包后 adb 直接读；逐字段比较，稳态不再每拍拼 note 字符串。
+  local noteMenu = inMenu and true or false
+  if LabHud.noteWant ~= want or LabHud.noteHm ~= (hm ~= nil) or LabHud.noteHid ~= hid
+     or LabHud.noteMenu ~= noteMenu or LabHud.noteCalm ~= LabHud.calm then
+   LabHud.noteWant, LabHud.noteHm, LabHud.noteHid = want, hm ~= nil, hid
+   LabHud.noteMenu, LabHud.noteCalm = noteMenu, LabHud.calm
+   local note = 'w=' .. tostring(want) .. ';g=1;hm=' .. tostring(hm ~= nil) .. ';id=' .. hid ..
+    ';m=' .. tostring(noteMenu) .. ';c=' .. tostring(LabHud.calm)
+   LabHud.note = note
+   rawset(_G, '__labHudNote', note)
+  end
   if want and hid == 'MobileVirtualGamepad' then
     -- 主机版要的就是 BR 排版；认出 BR 后不再重建（重建出来的还是同一个手游 BR HUD）。
     local br = LabHud.brLayout(h)
@@ -230,9 +264,9 @@ function LabHud.tick(inMenu)
       LabHud.layoutDone = true
       rawset(_G, '__labHudNote', 'BR console layout applied')
     end
-    if br or LabHud.noConsole then LabHud.built = key LabHud.consoleBuilt = true return end
+    if br or LabHud.noConsole then LabHud.builtWant=want LabHud.builtHm=hm LabHud.consoleBuilt = true return end
   elseif want and hid ~= '' then
-   LabHud.built = key LabHud.consoleBuilt = true return          -- 已经是主机 HUD
+   LabHud.builtWant=want LabHud.builtHm=hm LabHud.consoleBuilt = true return          -- 已经是主机 HUD
   end
   -- 手游 HUD 是引擎默认：want=false 时绝不主动 CloseHud/CreateHud（旧版每局白重建一次，
   -- 而连杀奖励的平板/滚轮就挂在这套 HUD 上）。只有本局曾经切成主机版，才重建一次还原。
@@ -240,14 +274,15 @@ function LabHud.tick(inMenu)
   if inMenu then LabHud.calm = 0 return end
   LabHud.calm = LabHud.calm + 1
   if LabHud.calm < 5 then return end
-  if not hm or LabHud.built == key then return end
-  LabHud.built = key
-  local okR, err = pcall(function() hm:CloseHud() hm:CreateHud() end)
+  if not hm or (LabHud.builtWant == want and LabHud.builtHm == hm) then return end
+  LabHud.builtWant=want LabHud.builtHm=hm
+  local okR, err = pcall(hm.CloseHud,hm)
+  if okR then okR, err = pcall(hm.CreateHud,hm) end
   if not okR then
     LabHud.fails = (LabHud.fails or 0) + 1
-    LabHud.built = nil
+    LabHud.builtWant=nil LabHud.builtHm=nil
     -- 老外同样的收尾：失败 20 次就认账，不再每拍重试（重试本身会卡主线程）。
-    if LabHud.fails > 20 then LabHud.built = key end
+    if LabHud.fails > 20 then LabHud.builtWant=want LabHud.builtHm=hm end
     if LabHud.fails <= 3 then rawset(_G, '__labHudNote', 'hud rebuild failed: ' .. tostring(err)) end
   else
    LabHud.consoleBuilt = want and true or nil

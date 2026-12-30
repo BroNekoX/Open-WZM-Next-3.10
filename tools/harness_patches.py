@@ -36,16 +36,16 @@ class PatchError(RuntimeError):
 REVIEWED = {
     'equipment-store-otherwzm-records': (
         '4e556ecdbae54158b996e5bb285dc7b29d07592fe746bcbc05bfd83adba0e1db',
-        '83e680181e2dcf0f1852981dfc7e8298108cdf3a7fad7c0323b2d2f44ef99226',
+        '1a16fafa38c2764fb79c731259a2f3cd630e16c30b9fd4353ba75cbea7782e78',
 
     ),
     'boot-retry-reset-counters': (
         'e261f8654502c19505ed0079ff6a4396af040bceb018d1a52af6eb2329a1a639',
-        '6295767cca397298d4b74d7e3d943f6bd8d950d6bc01161bb834f9b424971d53',
+        '00d891a71ce768a20141873356df73c8e5ddbcecabb833a7253a5eceb632dec1',
     ),
     'pump-lost-reset-vm': (
-        '3ed6b7b8ac5c160d72243ad4496b4f36b1d81c0282484d4b23b3dfa9c1913050',
-        '25cd71f47d7e5c7aa3a90e18690ed6d3c8fc9611c0519e191e894280a4bcd6e0',
+        '6b3ad9e43f30a94ceca77c7e85f6d20c867135d9d68b0fcb630b2bba6a5f9833',
+        '605525bff075fdd765ce05e0de0f1cb2e603fc3bea1a7e19ec07e157ce16dba8',
     ),
     'combat-ammo-firearms-only': (
         '1aaa99e9df46be616b143b265299439982e7322dc303e243e4f00c63f3e675ef',
@@ -73,7 +73,7 @@ REVIEWED = {
     ),
     'lan-party-host-state': (
         'ba6aa94a7bc0121cc7a1f39de87d1a939c980632775b8618051a4b05b9b0a5d9',
-        '074efc9ac5bca48c43be79dbc7a08e7e493c9e9b2e6ed7b0299707a6c37a3fd8',
+        'fae18b7eb427de8aefaf522a6c25062b813c0c0618b29e6c8f933192af3df7f4',
     ),
     'lan-reset-vm-state': (
         'fb09b6c1b9f56ec26e62e4a25f4a183048aa072c1d0d583dea4829e7f74f9e8c',
@@ -85,7 +85,88 @@ REVIEWED = {
     ),
     'lan-state-party-signals': (
         '4e7e9b3aa05ab094c24d4ab84e82873217a56a338733bc1ac6e0cc3cca004e63',
-        'b4f724b17c5154dd18240fabdf38935271570dde742f2d62abeb584ca83eeac0',
+        '5e19141019f1b72983d54f08944a43e7bc9882cba00e97c58df043660ddc65d2',
+    ),
+    'pump-frame-owner': (
+        '51fbd61e7cfb399fd9523d1ca18c24aa888aa4bb88dbe4915f1fe5fd277cda7a',
+        'e31e29c5f137543fd7b1c1b783ef34f822f386682058208f833b15c7fd7d32df',
+    ),
+    'pump-remove-pcall-hook': (
+        'b0d7505b70d6f06c7d40c1e8cf81b0f83b1d39cad31df31605e9271f68e9d737',
+        '0e7ee3b28bc58a64ce39ca89c459160ca3d8a6890b647c39afa37e9bb55c0939',
+    ),
+
+    'lan-search-full-reset': (
+        '87a1a8a9435c865c4389abf1694cd71a23b2e47580fbfe7e2baab7a06e07fc5f',
+        '4a908a1bfb22744e4b19f3e2972c539a3fd70f8521a9a36bd492b62a561a356a',
+    ),
+    'lan-join-inline-clean-record-check': (
+        '27bc31facd954dc05ffe757a6741184e56c191b6e4646f4af646453df92402d7',
+        '08ba3b09ee1cb6deb0d7c705821bc1466d94c214cb72d0a7e7c98633d0c89a81',
+    ),
+    'lan-join-drop-dead-retry': (
+        '8d6a823d5cb52dfb7b326a691f602ff1b55a5ba4944372043f3da6e5108dc686',
+        '0ccd1374c81b2be0a7870774f48fcc29fb4f8a4dfef88feb858b19e067eda4a1',
+    ),
+    'settings-valid-primary': (
+        'd795558e0ed8948f2f802d44be6e7e094d8974e849f815ae72005dfdb270fe0c',
+        'ceb606263291ffd66ec67967f114da2a96ce5211e81fe8ed3f44d5a8cee11149',
+    ),
+    'settings-verified-commit': (
+        '36ed5b97c39ea60977c4b049bc946d9dba314287e68d4d38dab6859b96f12981',
+        'b501cb5116e5d34d9cb3dc7734a188022ee9885583d2a86c09992ed2b745d5f8',
+    ),
+    'pump-frame-delay': (
+        '308bafc90f2f3eb193de2339a23444aca2710f54ff628d24df9619a7815043da',
+        'cdfa6711896dfbfcc3ebd765ce88dd68765d0af8c8f358f2deca099ffd91d359',
+    ),
+    'pump-ready-delay': (
+        'ee3896a35e1255db0da4b68fe2be7782b54bef4fba4ad71080f4bb26282ee3d4',
+        '2e2f7e3817909447ecfd3af4b420491f55679dff1d494aeba25534401c582c51',
+    ),
+    'pump-boot-compile': (
+        '96038e97f099ce29493a241f02976f3ff842771f986d1a2682f93059313705cb',
+        '03984d22646305e07866d7025f017419dac70d018c673b2cd19c16d9b7108547',
+    ),
+    'pump-ui-source': (
+        '2d10be14d5e4224260d16057b8f5c0057f1c86fe47d129715f6bfcc87f106f83',
+        'e7d851398cc1d89f807b168ef55bfb32645fec89a3a9b147dd499c222f902db9',
+    ),
+    'pump-page-argument': (
+        'acb68ccdc93b17c4ca92695310b2fe450603b940764640e84df17a884dfb4038',
+        '59ac113e4b398499acd683e241974677141b5b1c8e3785aca6eb4f4a94b27e79',
+    ),
+    'crash-export-complete': (
+        'dd825e5c5b7c45cf5cc3c34ab1f2ffc68d6359b6e9db384500929f700533c3b6',
+        '011c32da478f7c75b8a45b51e268247ce2a1dcbe201c7e0fe113908c655edfd3',
+    ),
+    'pump-error-context': (
+        'f53fc79dee04d549b9760b443cc7ba496d76179f520ccc5e0d5448a6eea1eeb8',
+        'edc11c84fab7488f3007f6343336fc4413f9aba5aa9b0dd112efea63d424b113',
+    ),
+    'diagnostic-process-sample': (
+        '8f1fe08ae9215861380e0ec2c390bc69a11dedc11d91bacf80163f3e270fd33a',
+        'd0dc35843d38bbcd3b018c3e50ece9bfb50a5dbb5353443aae242d0f86b00a95',
+    ),
+    'diagnostic-memory-tick': (
+        '22a20e17bddab923bb7a631af5952cd47c9e656cd9a04b7101a3d566c4288d56',
+        '4f43dc501dc9f26f9f7b90d4e1e16646f93d1459d7d38e4cf7a7c8bfddb16a2c',
+    ),
+    'crash-export-first-line': (
+        'd56f97ee1c44b39f9f60a78e8daa661bfd86ca16343e002c1f7d6eae618519ea',
+        '5a55eb45486929eacbe56d80387b16faecf6991afb18fec27af5ce483c1ce6dc',
+    ),
+    'texture-native-state': (
+        '17f758638d3c812ad31cbda97d5a76aa3701316159661ec87cac0f891a379ef4',
+        'ba189f07c4b46a4ee3e0a15c791176e69cd1f606baaad492e752f9f80f3cdf8f',
+    ),
+    'texture-native-listener': (
+        '7e5e209d6c15857e76a83534b360f1f05aadc7570372f525d8d3a8d1d43dac0e',
+        '5c606769031b6887fd61098b10f6fbc32b28ff9e15387c3b416340f1cf83b256',
+    ),
+    'diagnostic-exit-stage': (
+        'cd834ff8f2dc681f09e10dc1ff84b2f897e37eafad6bd9fd68c5bccecf7c6335',
+        'cb929defd23f2834598fd882cc610342fa2dbc649f9316bac11b399a15210188',
     ),
 }
 

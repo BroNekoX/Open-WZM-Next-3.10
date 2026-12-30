@@ -34,37 +34,45 @@ if(!globalThis.labOfflineStart){
    function inMatch(){return globalThis.labInMatch===1;}
    function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
 
-   // ---- netretry：在线服务连不上时，两次之后走自己的放弃出口，别每帧拆连接 ----
-   var NR={n:0,gave:0,last:0,wait:120000,logs:0};
-   try{
-    var NR_FN=B.add(0x17f5270),NR_ST=B.add(0x77c2fc0),NR_MODE=B.add(0x77c2fc4);
-    if(hexAt(NR_FN,8)!=='ff4301d1fd7b01a9')throw Error('netretry signature');
-    var nrOrig=new NativeFunction(NR_FN,'void',['int']);
-    NR.cb=new NativeCallback(function(ctl){
-     var now=Date.now();
-     if(NR.n<2||NR.allow){
-      NR.n++;NR.allow=false;NR.last=now;
-      if(NR.logs++<12)log('wzm-net',{msg:'online-service retry '+NR.n});
-      nrOrig(ctl);return;
-     }
-     NR_ST.writeU32(5);NR_MODE.writeU32(3);NR.gave++;
-     if(NR.gave===1&&NR.logs++<12)log('wzm-net',{msg:'online service unreachable: retries paused'});
-    },'void',['int']);
-    Interceptor.replace(NR_FN,NR.cb);
-    NR.timer=setInterval(function(){
-     try{
-      if(!NR.gave||NR_MODE.readU32()!==3||NR_ST.readU32()!==5)return;
-      if(Date.now()-NR.last<NR.wait||inMatch())return;
-      NR.wait=Math.min(NR.wait*2,600000);NR.allow=true;NR_MODE.writeU32(1);
-     }catch(e){}
-    },5000);
-    log('wzm-net',{msg:'online-service retry guard on'});
-   }catch(e){log('wzm-net',{error:'netretry: '+String((e&&e.message)||e)});}
+   // ---- netretry：在线服务连不上时，两次之后暂停重试（热路径留在 CModule） ----
+   var NR={n:0,gave:0,allow:0,logs:0,wait:120000,cells:null,target:null,clk:null,logfn:null,lock:null,cb:null,tick:null,timer:null,cm:null};
+   var NR_FN=B.add(0x17f5270),NR_ST=B.add(0x77c2fc0),NR_MODE=B.add(0x77c2fc4);
+   function setupNetRetry(){
+    try{
+     if(hexAt(NR_FN,8)!=='ff4301d1fd7b01a9')throw Error('netretry signature');
+     if(typeof Interceptor==='undefined'||typeof Interceptor.replace!=='function')throw Error('replace unavailable');
+     if(!NR.cells||!NR.target||!NR.clk||!NR.logfn||!NR.lock)throw Error('netretry cells unavailable');
+     NR.cb=new NativeCallback(function(kind,n){
+      if(kind===0)log('wzm-net',{msg:'online-service retry '+n});
+      else log('wzm-net',{msg:'online service unreachable: retries paused'});
+     },'void',['int','int']);
+     NR.logfn.writePointer(NR.cb);
+     NR.target.writePointer(NR_FN);
+     NR.clk.writePointer(libc.getExportByName('clock_gettime'));
+     NR.tick=new NativeFunction(OFFCM.offline_net_tick,'void',['int']);
+     /* C 侧通过原址调用原函数（Interceptor.replace 官方语义），热路径不跨回 JS。 */
+     Interceptor.replace(NR_FN,OFFCM.offline_net_retry);
+     NR.timer=setInterval(function(){
+      NR.tick(inMatch()?1:0);
+      NR.n=NR.cells.readS32();NR.gave=NR.cells.add(4).readS32();NR.allow=NR.cells.add(8).readS32();
+      NR.logs=NR.cells.add(12).readS32();NR.wait=NR.cells.add(28).readS32();
+     },5000);
+     log('wzm-net',{msg:'online-service retry guard on'});
+    }catch(e){log('wzm-net',{error:'netretry: '+String((e&&e.message)||e)});}
+   }
 
    // ---- cdni：离线启动的 CDNi 文件缓存与本地应答 ----
    var CDO={dir:DIR+'wzm_cdni/',urls:{},n:0,mode:false,port:0,keep:[],served:0,miss:0,saved:0,err:'',have:false};
    globalThis.__labCdo=CDO;
    var CDO_RE=/^https:\/\/(prod\.cdni\.callofduty\.com|dev\.cdni\.callofduty\.com|cod-assets\.cdn\.callofduty\.com)(\/[^?#]*)?/;
+   /* Cached CDNi is only for getting from the boot page to the FrontEnd. Large shards and
+      _aggregate packs are streamed content: re-downloading them here blocked the JS thread
+      (25 s curl timeout, whole response kept in JS chunks) even though the game already
+      owns those assets. Keep the startup manifests only. */
+   function cdoCacheable(u){
+    var mm=CDO_RE.exec(u);
+    return !!(mm&&mm[1]==='prod.cdni.callofduty.com'&&/^\/wzm\/shard_cdn\/android\/_manifest\//.test(mm[2]||''));
+   }
    function cdoFile(host,path){
     return CDO.dir+host+'/'+String(path||'/').replace(/^\/+/,'').replace(/\.\.+/g,'_').replace(/\/$/,'/_index');
    }
@@ -187,7 +195,7 @@ if(!globalThis.labOfflineStart){
      var saved=0,failed=0,kept=0,last='';
      try{
       for(var pass=0;pass<2;pass++){
-       var list=Object.keys(CDO.urls).filter(function(u){return u.indexOf('https://prod.cdni.callofduty.com/')===0&&u.indexOf('/ff/')<0;});
+       var list=Object.keys(CDO.urls).filter(cdoCacheable);
        for(var i=0;i<list.length;i++){
         var u=list[i],mm=CDO_RE.exec(u);if(!mm)continue;
         var f=cdoFile(mm[1],mm[2]),stamp=f+'.t';
@@ -214,22 +222,33 @@ if(!globalThis.labOfflineStart){
     })();
     return true;
    }
-   // ---- [bdlan] 的 CModule 与 DNS 探针（两者共用一源；不碰主线程） ----
+   // ---- 共用的 CModule：线上重试、bdlan 与 DNS 探针（不碰主线程） ----
    var BDL={cells:null};
    var OFFCM=null;
    try{
-    if(hexAt(B.add(0x374ccb0),8)!=='ff4306d1fd7b14a9')throw Error('bdlan signature');
     BDL.cells=Memory.alloc(64);BDL.cells.writeByteArray(new Uint8Array(64));
     CDO.dns=Memory.alloc(16);CDO.dns.writeByteArray(new Uint8Array(16));
     var dnsGai=Memory.alloc(8),dnsFai=Memory.alloc(8);
     dnsGai.writePointer(libc.getExportByName('getaddrinfo'));
     dnsFai.writePointer(libc.getExportByName('freeaddrinfo'));
-   OFFCM=new CModule(`/*__C_INCLUDE__:offline_start.c__*/`,{BL:BDL.cells,DNS:CDO.dns,gai_fn:dnsGai,fai_fn:dnsFai});
-    BDL.cm=OFFCM;   /* Interceptor 只留函数指针；CModule 必须挂在返回对象上，否则 GC 后调用 SIGILL */
-   Interceptor.attach(B.add(0x374ccb0),{onEnter:OFFCM.offline_bdlan_enter,onLeave:OFFCM.offline_bdlan_leave});
+    if(!NR.cells){NR.cells=Memory.alloc(64);NR.cells.writeByteArray(new Uint8Array(64));NR.cells.add(28).writeS32(120000);}
+    if(!NR.target){NR.target=Memory.alloc(8);NR.target.writePointer(NR_FN);}
+    if(!NR.clk){NR.clk=Memory.alloc(8);NR.clk.writePointer(ptr(0));}
+    if(!NR.logfn){NR.logfn=Memory.alloc(8);NR.logfn.writePointer(ptr(0));}
+    if(!NR.lock){NR.lock=Memory.alloc(16);NR.lock.writeByteArray(new Uint8Array(16));}
+    OFFCM=new CModule(`/*__C_INCLUDE__:offline_start.c__*/`,{BL:BDL.cells,DNS:CDO.dns,gai_fn:dnsGai,fai_fn:dnsFai,
+      NR:NR.cells,nr_target:NR.target,nr_logfn:NR.logfn,clk_fn:NR.clk,nr_lock:NR.lock,nr_state:NR_ST,nr_mode:NR_MODE});
+    BDL.cm=OFFCM;NR.cm=OFFCM;   /* Interceptor 只留函数指针；CModule 必须挂到长期对象上，否则 GC 后调用 SIGILL */
+    setupNetRetry();
+    if(hexAt(B.add(0x374ccb0),8)!=='ff4306d1fd7b14a9')throw Error('bdlan signature');
+    Interceptor.attach(B.add(0x374ccb0),{onEnter:OFFCM.offline_bdlan_enter,onLeave:OFFCM.offline_bdlan_leave});
     BDL.stat=function(){return {lan:BDL.cells.readS32(),fails:BDL.cells.add(4).readS32(),discoveryOff:BDL.cells.add(8).readS32(),status:BDL.cells.add(12).readS32()};};
     var said='';
-    BDL.timer=setInterval(function(){try{var st=BDL.stat(),k=st.lan+'/'+st.discoveryOff+'/'+st.status;if(st.lan&&k!==said&&(BDL.n||0)<20){said=k;BDL.n=(BDL.n||0)+1;log('wzm-net',{msg:'Demonware: internet discovery failed, LAN mode',stat:st});}}catch(e){}},2000);
+    BDL.timer=setInterval(function(){try{
+     if(globalThis.labBooted){clearInterval(BDL.timer);return;}
+     var st=BDL.stat(),k=st.lan+'/'+st.discoveryOff+'/'+st.status;
+     if(st.lan&&k!==said&&(BDL.n||0)<20){said=k;BDL.n=(BDL.n||0)+1;log('wzm-net',{msg:'Demonware: internet discovery failed, LAN mode',stat:st});}
+    }catch(e){}},2000);
     log('wzm-net',{msg:'Demonware LAN fallback on'});
    }catch(e){log('wzm-net',{error:'bdlan: '+String((e&&e.message)||e)});}
 
@@ -257,13 +276,13 @@ if(!globalThis.labOfflineStart){
    }catch(e){log('wzm-cdni',{error:String((e&&e.message)||e)});}
 
    // ---- curl_easy_setopt(h, CURLOPT_URL=10002, url) 监听 + 离线改写 ----
-   setTimeout(function(){try{
+   try{
     CDO.hook=Interceptor.attach(B.add(0x48df7a4),{
      onEnter:function(a){
       if(a[1].toInt32()!==10002)return;
       var u;try{u=a[2].readCString();}catch(e){return;}
       var mm=u&&CDO_RE.exec(u);if(!mm)return;
-      if(mm[1]!=='cod-assets.cdn.callofduty.com'&&!CDO.urls[u]&&CDO.n<300){CDO.urls[u]=1;CDO.n++;if(CDO.n<=30)log('wzm-cdni',{msg:(CDO.mode?'offline':'online')+' url '+u.slice(0,200)});}
+      if(mm[1]!=='cod-assets.cdn.callofduty.com'&&cdoCacheable(u)&&!CDO.urls[u]&&CDO.n<300){CDO.urls[u]=1;CDO.n++;if(CDO.n<=30)log('wzm-cdni',{msg:(CDO.mode?'offline':'online')+' url '+u.slice(0,200)});}
       if(!CDO.mode||!CDO.port||mm[1]==='cod-assets.cdn.callofduty.com')return;
       var nu=Memory.allocUtf8String('http://127.0.0.1:'+CDO.port+'/'+u.slice(8));
       CDO.keep.push(nu);if(CDO.keep.length>4000)CDO.keep.splice(0,2000);
@@ -271,7 +290,7 @@ if(!globalThis.labOfflineStart){
      }
     });
     log('wzm-cdni',{msg:'curl URL hook on'});
-   }catch(e){log('wzm-cdni',{error:'curl hook: '+String((e&&e.message)||e)});}},2000);
+   }catch(e){log('wzm-cdni',{error:'curl hook: '+String((e&&e.message)||e)});}
    if(!CDO.mode){
     CDO.saveTimer=setInterval(function(){if(!globalThis.labBooted)return;clearInterval(CDO.saveTimer);setTimeout(function(){try{if(!CDO.mode)cdoSave();}catch(e){log('wzm-cdni',{error:'save: '+String((e&&e.message)||e)});}},20000);},5000);
    }

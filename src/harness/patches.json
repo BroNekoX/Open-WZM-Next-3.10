@@ -1,124 +1,304 @@
 {
-  "schema": 1,
-  "kind": "baseline-source-patch",
-  "note": "严格受控的基线源补丁：每条只做一次精确 before->after 文本替换，before 取自 unpacked/harness/baseline.js 的只读原文，after 必须能用 restore 逐字节还原。新增补丁必须同步 tools/harness_patches.py 的 REVIEWED 摘要、tests/python/test_harness_patches.py 与 docs/decisions/0003-harness-patches.md。",
-  "patches": [
-    {
-      "id": "equipment-store-otherwzm-records",
-      "reason": "配装存储改回 otherwzm defaultLua:320-408 的 records 模型：删除 Next v2 树、$v 排序重放及 setPath 补丁；v1 记录保持有序且 path 带类型，仅额外把旧 v2 文件一次性迁移，并去掉会丢改动的 3 秒节流。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:1212-1355",
-        "before": "(()=>{\n /* 配装存储 v2 —— JSON 树\n    旧版把每次写入当成一条独立 op 追加进数组：同一格改十次就存十条，\n    文件、启动时的 Lua 字面量、桥上的字符串一起变长，玩得越久越慢。\n    现在按 group → mode → path 存成嵌套树，同一路径只保留最后一次的值，\n    Lua 侧按「父节点先、叶子后」一次性重放。 */\n const file='/data/user/0/com.activision.callofduty.wzm310x/files/local-equipment.json';\n const V2='wzm-310-equipment-v2', V1='wzm-1797-equipment-v1';\n const MAX_LEAVES=50000, MAX_DEPTH=32;\n const RESERVED=['__index','__newindex','get','set','$v'];\n const groups=Object.create(null);\n let leaves=0, luaDirty=true, luaCache='', lastWriteAt=0, timer=0, wrote=0;\n\n const isScalar=v=>typeof v==='string'?v.length<=4096:(typeof v==='boolean')||(typeof v==='number'&&Number.isFinite(v));\n const okKey=k=>typeof k==='string'?(k.length>0&&k.length<128&&RESERVED.indexOf(k)<0)\n   :(Number.isInteger(k)&&k>=0&&k<65536);\n const okOp=o=>!!o&&Number.isInteger(o.group)&&o.group>=0&&o.group<65536\n   &&(o.mode===null||o.mode===undefined||Number.isInteger(o.mode))\n   &&Array.isArray(o.path)&&o.path.length>0&&o.path.length<=MAX_DEPTH\n   &&o.path.every(okKey)&&isScalar(o.value);\n const modeKey=m=>(m===null||m===undefined)?'n':String(m);\n function nodeFor(g,m,sure){\n  const mk=modeKey(m);\n  let G=groups[g];if(!G){if(!sure)return null;G=groups[g]=Object.create(null);}\n  let N=G[mk];if(!N){if(!sure)return null;N=G[mk]=Object.create(null);}\n  return N;\n }\n function setPath(g,m,path,value){\n  let node=nodeFor(g,m,true);\n  for(let i=0;i<path.length-1;i++){\n   const k=String(path[i]);\n   let nxt=node[k];\n   if(!nxt||typeof nxt!=='object'){if(leaves>=MAX_LEAVES)return false;nxt=node[k]=Object.create(null);}\n   node=nxt;\n  }\n  const last=String(path[path.length-1]);\n  const cur=node[last];\n  if(cur&&typeof cur==='object'){\n   if(cur['$v']===value)return false;\n   cur['$v']=value;luaDirty=true;return true;\n  }\n  if(cur===value)return false;\n  if(cur===undefined){if(leaves>=MAX_LEAVES)return false;leaves++;}\n  node[last]=value;luaDirty=true;return true;\n }\n function walk(node,path,visit){\n  if(node['$v']!==undefined&&path.length)visit(path.slice(),node['$v']);\n  const keys=Object.keys(node);\n  for(let i=0;i<keys.length;i++){\n   const k=keys[i];\n   if(k==='$v')continue;\n   const v=node[k];\n   path.push(k);\n   if(v&&typeof v==='object')walk(v,path,visit);else visit(path.slice(),v);\n   path.pop();\n  }\n }\n function readV2(obj){\n  if(!obj||obj.version!==V2||!obj.groups||typeof obj.groups!=='object')throw Error('Invalid equipment save');\n  for(const gs of Object.keys(obj.groups)){\n   const g=parseInt(gs,10);\n   if(!(g>=0&&g<65536))continue;\n   const modes=obj.groups[gs];\n   if(!modes||typeof modes!=='object')continue;\n   for(const ms of Object.keys(modes)){\n    const m=(ms==='n')?null:(/^[0-9]+$/.test(ms)?parseInt(ms,10):undefined);\n    if(m===undefined||(m!==null&&!Number.isInteger(m)))continue;\n    const node=modes[ms];\n    if(!node||typeof node!=='object')continue;\n    walk(node,[],(path,value)=>{if(okKey(path[path.length-1])&&isScalar(value))setPath(g,m,path,value);});\n   }\n  }\n }\n function readV1(obj){\n  if(!obj||obj.version!==V1||!Array.isArray(obj.records))throw Error('Invalid legacy equipment save');\n  for(const o of obj.records)if(okOp(o))setPath(o.group,o.mode,o.path,o.value);\n }\n function readFile(p){\n  let obj;try{obj=JSON.parse(File.readAllText(p));}catch(_){return false;}\n  if(obj&&obj.version===V2){readV2(obj);return false;}\n  if(obj&&obj.version===V1){readV1(obj);return true;}\n  throw Error('Unknown equipment save format');\n }\n let migrated=false;\n try{migrated=readFile(file);}\n catch(e){try{migrated=readFile(file+'.bak');}catch(_){}luaDirty=true;}\n const libc=Process.getModuleByName('libc.so');\n const rename=new NativeFunction(libc.getExportByName('rename'),'int',['pointer','pointer']);\n function move(a,b){return rename(Memory.allocUtf8String(a),Memory.allocUtf8String(b));}\n function luaStr(s){return '\"'+Array.from(s).map(c=>c==='\"'?'\\\\\"':c==='\\\\'?'\\\\\\\\':c.charCodeAt(0)<32?'\\\\'+c.charCodeAt(0).toString().padStart(3,'0'):c).join('')+'\"';}\n const luaScalar=v=>typeof v==='string'?luaStr(v):typeof v==='boolean'?String(v):String(v);\n function nodeLua(node){\n  let s='{';\n  if(node['$v']!==undefined)s+='[\"$v\"]='+luaScalar(node['$v'])+',';\n  for(const k of Object.keys(node)){\n   if(k==='$v')continue;\n   const v=node[k];\n   s+=(/^[0-9]+$/.test(k)?('['+k+']'):('['+luaStr(k)+']'))+'='+(v&&typeof v==='object'?nodeLua(v):luaScalar(v))+',';\n  }\n  return s+'}';\n }\n /* 只有真的需要引导（重启 / 重载）时才拼这份字面量；旧版每次保存都重拼一遍，\n    几百条之后光拼字符串就能卡出可见的掉帧。 */\n function bootLua(){\n  if(!luaDirty)return luaCache;\n  let out='if not rawget(_G,\"ProjectWZMSavedEquipment\") then rawset(_G,\"ProjectWZMSavedEquipment\",{';\n  for(const gs of Object.keys(groups)){\n   const modes=groups[gs];\n   for(const ms of Object.keys(modes))\n    out+='{group='+gs+',mode='+(ms==='n'?'nil':ms)+',t='+nodeLua(modes[ms])+'},';\n  }\n  luaCache=out+'}) end'+String.fromCharCode(10);\n  luaDirty=false;\n  return luaCache;\n }\n Object.defineProperty(globalThis,'labSavedEquipmentLua',{configurable:true,get(){try{return bootLua();}catch(_){return '';}}});\n globalThis.labEquipmentCount=()=>leaves;\n globalThis.labEquipmentStats=()=>({version:V2,leaves,groups:Object.keys(groups).length,writes:wrote,bytes:(luaCache||'').length});\n function commit(){\n  const text=JSON.stringify({version:V2,updated:new Date().toISOString(),groups});\n  File.writeAllText(file+'.tmp',text);\n  move(file,file+'.bak');\n  if(move(file+'.tmp',file)!==0)throw Error('Cannot commit equipment save');\n  lastWriteAt=Date.now();wrote++;\n  log('equipment-saved',{leaves:leaves,bytes:text.length});\n  return 'equipment-save-committed';\n }\n function scheduleCommit(){\n  if(timer)return;\n  const wait=Math.max(0,2000-(Date.now()-lastWriteAt));\n  timer=setTimeout(()=>{timer=0;try{commit();}catch(e){log('equipment-save-error',{e:String(e&&e.message||e).slice(0,80)});}},wait);\n }\n globalThis.labSaveEquipment=function(raw){\n  let all;try{all=JSON.parse(raw);}catch(_){return 'equipment-save-bad';}\n  if(!Array.isArray(all))return 'equipment-save-bad';\n  let changed=0;\n  for(const o of all){if(!okOp(o))continue;if(setPath(o.group,o.mode,o.path,o.value))changed++;}\n  if(!changed)return 'equipment-save-noop';\n  scheduleCommit();\n  return 'equipment-save-queued:'+changed;\n };\n if(migrated){try{commit();log('equipment-migrated',{leaves:leaves});}catch(e){log('equipment-migrate-error',{e:String(e).slice(0,80)});}}\n log('equipment-store-ready',{leaves:leaves,migrated:migrated});\n})();",
-        "after": "(()=>{\n /* 配装存储 v1 · otherwzm records 模型（2026-12-18）\n    来源：otherwzm 202612170057 defaultLua:320-408 的 Equipment persistence。\n    一个来源 = 有序 records；每个新 UI VM 全量重放；set 后立刻 get 严格验值。\n    不再维护 v2 的树形快照/路径重排；旧 v2 文件在这里一次性转成 records。 */\n const file='/data/user/0/com.activision.callofduty.wzm310x/files/local-equipment.json';\n const version='wzm-1797-equipment-v1', V2='wzm-310-equipment-v2';\n const MAX_RECORDS=50000;\n const records=new Map();\n const scalar=x=>typeof x==='string'?x.length<=4096:typeof x==='boolean'||(typeof x==='number'&&Number.isFinite(x));\n function valid(o){return !!o&&Number.isInteger(o.group)&&o.group>=0&&o.group<65536&&(o.mode===null||Number.isInteger(o.mode))&&Array.isArray(o.path)&&o.path.length>0&&o.path.length<=32&&o.path.every(k=>typeof k==='string'?k.length>0&&k.length<128&&!['__index','__newindex','get','set'].includes(k):Number.isInteger(k)&&k>=0&&k<65536)&&scalar(o.value);}\n const key=o=>JSON.stringify([o.group,o.mode,o.path]);\n function put(out,g,m,path,value){const o={group:g,mode:m,path:path,value:value};if(valid(o))out.set(key(o),o);}\n function readV1(obj,out){\n  if(!Array.isArray(obj.records)||obj.records.length>MAX_RECORDS)throw Error('Invalid equipment save');\n  for(const o of obj.records)if(valid(o))out.set(key(o),o);\n }\n function readV2(obj,out){\n  if(!obj.groups||typeof obj.groups!=='object')throw Error('Invalid equipment save');\n  for(const gs of Object.keys(obj.groups)){\n   const g=parseInt(gs,10);if(!(g>=0&&g<65536))continue;\n   const modes=obj.groups[gs];if(!modes||typeof modes!=='object')continue;\n   for(const ms of Object.keys(modes)){\n    const m=ms==='n'?null:(/^[0-9]+$/.test(ms)?parseInt(ms,10):undefined);\n    if(m===undefined)continue;\n    const node=modes[ms];if(!node||typeof node!=='object')continue;\n    const path=[];\n    const walk=(n,depth)=>{\n     if(depth>32)return;\n     if(!n||typeof n!=='object'){if(path.length)put(out,g,m,path.slice(),n);return;}\n     if(n['$v']!==undefined&&path.length)put(out,g,m,path.slice(),n['$v']);\n     for(const k of Object.keys(n)){\n      if(k==='$v')continue;\n      if(path.length>=32)break;\n      path.push(/^[0-9]+$/.test(k)?parseInt(k,10):k);\n      walk(n[k],depth+1);\n      path.pop();\n     }\n    };\n    walk(node,0);\n   }\n  }\n }\n function load(p){\n  const obj=JSON.parse(File.readAllText(p));\n  const out=new Map();\n  if(obj&&obj.version===version){readV1(obj,out);return {map:out,v2:false};}\n  if(obj&&obj.version===V2){readV2(obj,out);return {map:out,v2:true};}\n  throw Error('Unknown equipment save format');\n }\n let loaded=null;\n try{loaded=load(file);}catch(e){try{loaded=load(file+'.bak');}catch(_){}}\n if(loaded)for(const [k,o] of loaded.map)records.set(k,o);\n const migrated=!!(loaded&&loaded.v2);\n const libc=Process.getModuleByName('libc.so');\n const rename=new NativeFunction(libc.getExportByName('rename'),'int',['pointer','pointer']);\n function move(a,b){return rename(Memory.allocUtf8String(a),Memory.allocUtf8String(b));}\n function luaString(s){return '\"'+Array.from(s).map(c=>c==='\"'?'\\\\\"':c==='\\\\'?'\\\\\\\\':c.charCodeAt(0)<32?'\\\\'+c.charCodeAt(0).toString().padStart(3,'0'):c).join('')+'\"';}\n const lua=x=>x===null?'nil':Array.isArray(x)?'{'+x.map(lua).join(',')+'}':typeof x==='object'?'{'+Object.entries(x).map(([k,v])=>'['+luaString(k)+']='+lua(v)).join(',')+'}':typeof x==='string'?luaString(x):String(x);\n const refreshRestore=()=>{globalThis.labSavedEquipmentLua='if not rawget(_G,\"ProjectWZMSavedEquipment\") then rawset(_G,\"ProjectWZMSavedEquipment\",'+lua(Array.from(records.values()))+') end\\n';};\n refreshRestore();\n function writeRecords(map){\n  const text=JSON.stringify({version:version,updated:new Date().toISOString(),records:Array.from(map.values())});\n  try{\n   File.writeAllText(file+'.tmp',text);\n   move(file,file+'.bak');\n   if(move(file+'.tmp',file)!==0)throw Error('Cannot commit equipment save');\n  }catch(e){log('equipment-save-error',{e:String(e&&e.message||e).slice(0,80)});return false;}\n  return true;\n }\n if(migrated&&writeRecords(records))log('equipment-migrated',{fields:records.size});\n globalThis.labEquipmentCount=()=>records.size;\n globalThis.labEquipmentStats=()=>({version:version,records:records.size,bytes:(globalThis.labSavedEquipmentLua||'').length});\n globalThis.labSaveEquipment=function(raw){\n  let all;\n  try{all=JSON.parse(raw);}catch(e){log('equipment-save-bad',{bytes:String(raw).length});return 'equipment-save-bad';}\n  if(!Array.isArray(all)){log('equipment-save-bad',{bytes:String(raw).length});return 'equipment-save-bad';}\n  const updated=new Map(records);\n  let changed=0;\n  for(const o of all){\n   if(!valid(o))continue;\n   const k=key(o);\n   if(JSON.stringify(updated.get(k))!==JSON.stringify(o)){updated.delete(k);updated.set(k,o);changed++;}\n  }\n  if(!changed)return 'equipment-save-noop';\n  if(!writeRecords(updated))return 'equipment-save-error';\n  records.clear();\n  for(const [k,v] of updated)records.set(k,v);\n  refreshRestore();\n  log('equipment-saved',{changes:changed,fields:records.size});\n  return 'equipment-save-committed';\n };\n log('equipment-store-ready',{fields:records.size,migrated:migrated});\n})();"
-      }
-    },
-    {
-      "id": "boot-retry-reset-counters",
-      "reason": "同一 UI VM 地址重建时 boot-retry 失败回到推体分支，labPushN 不归零 → 4 次后 boot-push-throttled 永久锁死（beta2 现场 WZM-logs (25).txt）。同时清 labWaitN / labErrN 这两个随本 VM 重建应作废的退避计数。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:3178",
-        "before": "    if(status!==0){globalThis.labBootFn=false;globalThis.labBootStr=null;log('boot-retry-lost',{});}",
-        "after": "    if(status!==0){globalThis.labBootFn=false;globalThis.labBootStr=null;globalThis.labPushN=0;globalThis.labWaitN=0;globalThis.labErrN=0;log('boot-retry-lost',{});}"
-      }
-    },
-    {
-      "id": "pump-lost-reset-vm",
-      "reason": "pump-lost 在同一地址 UI VM 重建后已经识别到 __labPump 缺失，但只清 labVmSeen 字符串；比较用的是 labVmPtr，所以不会走新 VM 的重置分支，labPushN 不归零。把 labVmPtr 置 null 让下一拍真正重建，并清 labWaitN/labErrN，避免永久 boot-push-throttled。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:3194-3196",
-        "before": "      globalThis.labPumpFail=0;globalThis.labBooted=false;globalThis.labBootFn=false;\n      globalThis.labBootStr=null;globalThis.labVmSeen='';\n      log('pump-lost',{err:pe.slice(0,80)});",
-        "after": "      globalThis.labPumpFail=0;globalThis.labBooted=false;globalThis.labBootFn=false;\n      globalThis.labBootStr=null;globalThis.labVmPtr=null;globalThis.labVmSeen='';\n      globalThis.labPushN=0;globalThis.labWaitN=0;globalThis.labErrN=0;\n      log('pump-lost',{err:pe.slice(0,80)});"
-      }
-    },
-    {
-      "id": "combat-ammo-firearms-only",
-      "reason": "6.6.0 的无限弹药循环把所有 readU16()!=0 的 15 个槽 +0x64 写 999，不区分枪械和物品，战区会连护甲板等物品计数槽一起写满（护甲板无法拾取，用户现场）。用同一 libgame 的 weaponClass(0x46c5720) 只对 1..6 类枪械槽写，保留无限弹药并停止污染其它槽。字段语义来自 baseline.js:2318/2336-2339 的 BR 武器过滤。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:3269-3334",
-        "before": " globalThis.labCombatLocate=locate;\n let heldMove=0,heldFire=0,heldRecoil=0;\n setInterval(function(){\n  const c=globalThis.labCombatCfg||{};\n  const want=(c.move>1)||(c.fire>1)||(c.ammo>=1)||(c.recoil>0);\n  if(!want&&!heldMove&&!heldFire&&!heldRecoil)return;\n  locate(); if(!st.ok)return;\n  const ps=st.ps;\n  try{\n   if(c.move>1){ps.add(0x7b6c).writeFloat(c.move);heldMove=1;}\n   else if(heldMove){ps.add(0x7b6c).writeFloat(1);heldMove=0;}\n   if(c.fire>1){let v=Math.round(100/c.fire);if(v<1)v=1;if(v>255)v=255;ps.add(0x50a2).writeU8(v);heldFire=1;}\n   else if(heldFire){ps.add(0x50a2).writeU8(100);heldFire=0;}\n   if(c.recoil>0){\n    const w=ps.add(0xcc4).readU32();\n    if((w&0x2000)===0)ps.add(0xcc4).writeU32(w|0x2000);\n    ps.add(0x50a1).writeU8(0);heldRecoil=1;\n   }else if(heldRecoil){\n    const w=ps.add(0xcc4).readU32();\n    if(w&0x2000)ps.add(0xcc4).writeU32(w&~0x2000);\n    heldRecoil=0;\n   }\n   if(c.ammo>=1){\n    const n=(c.ammo>=2)?15:15;\n    for(let i=0;i<n;i++){\n     try{const s=ps.add(0xcfc+i*0x68);if(s.readU16()!==0)s.add(0x64).writeS32(999);}catch(_){}\n    }\n   }\n  }catch(_){}\n },1500);",
-        "after": " globalThis.labCombatLocate=locate;\n const labCombatWeaponClass=new NativeFunction(b.add(0x46c5720),'int',['pointer','int']);\n let heldMove=0,heldFire=0,heldRecoil=0;\n setInterval(function(){\n  const c=globalThis.labCombatCfg||{};\n  const want=(c.move>1)||(c.fire>1)||(c.ammo>=1)||(c.recoil>0);\n  if(!want&&!heldMove&&!heldFire&&!heldRecoil)return;\n  locate(); if(!st.ok)return;\n  const ps=st.ps;\n  try{\n   if(c.move>1){ps.add(0x7b6c).writeFloat(c.move);heldMove=1;}\n   else if(heldMove){ps.add(0x7b6c).writeFloat(1);heldMove=0;}\n   if(c.fire>1){let v=Math.round(100/c.fire);if(v<1)v=1;if(v>255)v=255;ps.add(0x50a2).writeU8(v);heldFire=1;}\n   else if(heldFire){ps.add(0x50a2).writeU8(100);heldFire=0;}\n   if(c.recoil>0){\n    const w=ps.add(0xcc4).readU32();\n    if((w&0x2000)===0)ps.add(0xcc4).writeU32(w|0x2000);\n    ps.add(0x50a1).writeU8(0);heldRecoil=1;\n   }else if(heldRecoil){\n    const w=ps.add(0xcc4).readU32();\n    if(w&0x2000)ps.add(0xcc4).writeU32(w&~0x2000);\n    heldRecoil=0;\n   }\n   if(c.ammo>=1){\n    for(let i=0;i<15;i++){\n     try{const s=ps.add(0xcfc+i*0x68);if(s.readU16()!==0){const k=labCombatWeaponClass(s,0);if(k>=1&&k<=6)s.add(0x64).writeS32(999);}}catch(_){}\n    }\n   }\n  }catch(_){}\n },1500);"
-      }
-    },
-    {
-      "id": "crash-export-tail-ldir",
-      "reason": "crash-last 的 tail 从 dir(/sdcard) 读 lab310.jsonl，但日志实际写在 LDIR(/data/user/0) → 导出的 tail 总是空。改读 LDIR。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js",
-        "before": " try{const L=File.readAllText(dir+'lab310.jsonl').split(String.fromCharCode(10));tail=L.slice(-60).join(String.fromCharCode(10));}catch(_){}",
-        "after": " try{const L=File.readAllText(LDIR+'lab310.jsonl').split(String.fromCharCode(10));tail=L.slice(-60).join(String.fromCharCode(10));}catch(_){}"
-      }
-    },
-    {
-      "id": "crash-export-frames24",
-      "reason": "crash-last 是唯一保留完整 backtrace 的文件，此前写入时只留前 8 帧，丢掉下层。24 与捕获时同长。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js",
-        "before": "  frames:(info.frames||[]).slice(0,8),last:info.last||'',assert:globalThis.labAssert||''};",
-        "after": "  frames:(info.frames||[]).slice(0,24),last:info.last||'',assert:globalThis.labAssert||''};"
-      }
-    },
-    {
-      "id": "crash-export-last-ldir",
-      "reason": "导出里的 crash/last.json 从 dir(/sdcard) 读，但 crashDir 是 LDIR(/data/user/0) → 总是 (none)。改读 LDIR。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js",
-        "before": "  try{text+='=== crash/last.json ==='+NL+File.readAllText(dir+'crash/last.json')+NL+NL;}catch(_){text+='=== crash/last.json === (none)'+NL+NL;}",
-        "after": "  try{text+='=== crash/last.json ==='+NL+File.readAllText(LDIR+'crash/last.json')+NL+NL;}catch(_){text+='=== crash/last.json === (none)'+NL+NL;}"
-      }
-    },
-    {
-      "id": "combat-freeze-bots-def",
-      "reason": "固定人机需要从 settings JSON 还原：COMBAT_DEF 加 freezeBots:[0,1]，否则 normMap 会静默丢掉这个新字段。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js",
-        "before": "  ammo:[0,1,2,3],recoil:[0,1]};",
-        "after": "  ammo:[0,1,2,3],recoil:[0,1],freezeBots:[0,1]};"
-      }
-    },
-    {
-      "id": "combat-freeze-bots-default",
-      "reason": "同上：COMBAT_DEFAULT 加 freezeBots:0，normMap 的规范默认值才存在。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js",
-        "before": " const COMBAT_DEFAULT={god:0,dmg:1,fire:1,move:1,ammo:0,recoil:0};",
-        "after": " const COMBAT_DEFAULT={god:0,dmg:1,fire:1,move:1,ammo:0,recoil:0,freezeBots:0};"
-      }
-    },
-    {
-      "id": "lan-party-host-state",
-      "reason": "原 safeCanRespond 只读 lanCanRespond()：换 UI VM/过局后 lanCanRespond 可读 0，导致 ProjectWZMLanState.hosting=false → 主机没了；但直接改成 party 位又会让停止主机后仍显示「正在应答」。现改为 (JS 持久 hostWanted 且 g_party+0x51ec9 partyActive!=0) OR lanCanRespond()：过局后 partyActive 已 0 时不再假报“正在应答”，也不因 party host 位在停止主机后复活。2026-12-18 runtime：主机过局后 hw=true 而 partyActive=0、canRespond=0，界面显示“正在应答”但实际没有房。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:2192",
-        "before": " function safeCanRespond(){try{return lanCanRespond()!==0;}catch(_){return false;}}",
-        "after": " function safeCanRespond(){try{return (globalThis.labLanHostWanted===true&&b.add(0x5da2db8).add(0x51ec9).readU8()!==0)||lanCanRespond()!==0;}catch(_){return false;}}"
-      }
-    },
-    {
-      "id": "lan-reset-vm-state",
-      "reason": "每次回大厅都换 UI Lua VM；labLan 的 lastSig/lastCmd 在 JS 闭包里保留，导致新 VM 永远不重推 ProjectWZMLanState，且新 lab.lanCmdSeq 从 1 重来的命令被旧 lastCmd 吞掉。暴露幂等 resetVm()，由 lablanfix 的 sidekeep tick 在 labVmAt 变化时调用，只清 VM 缓存（lastSig/lastCmd/扫描状态），不重置 native hook，也不把 host 写盘。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:2193",
-        "before": " return {tick,info:()=>({net,fix,status,servers})};",
-        "after": " function resetVm(){lastSig='';lastCmd='';autoIp='';autoUntil=0;retryIdx=-1;retryAt=0;scanUntil=0;nextAt=0;servers=[];status='READY';}\n return {tick,info:()=>({net,fix,status,servers}),resetVm};"
-      }
-    },
-    {
-      "id": "android10-exception-probe",
-      "reason": "TEMP DIAG: Android 10 XOM; capture first exception details before Thread.backtrace and abort handler to expose original signal.",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:1047",
-        "before": "   try{\n    const rec={time:Date.now(),type:details.type,address:details.address.toString(),module:'?',backtrace:[],frames:[]};",
-        "after": "   try{\n    try{\n     const __dx={type:String(details.type),address:details.address.toString(),pc:details.context.pc.toString(),sp:details.context.sp.toString(),lr:details.context.lr.toString(),tid:Process.getCurrentThreadId()};\n     try{__dx.operation=String(details.memory.operation);}catch(_){}\n     const __df=new File('/sdcard/Android/media/com.activision.callofduty.wzm310x/exc-first.json','w');__df.write(JSON.stringify(__dx));__df.close();\n    }catch(_){}\n    return false;\n    const rec={time:Date.now(),type:details.type,address:details.address.toString(),module:'?',backtrace:[],frames:[]};"
-      }
-    },
-    {
-      "id": "lan-state-party-signals",
-      "reason": "ProjectWZMLanState 只有 hosting（已被 lan-party-host-state 改成 hostWanted||lanCanRespond），分不清“真的还有 LAN 应答”与 party 的 active/host，也没有 canRespond 可回读；房间页无法确认真机主机过局后是否仍在应答。pushState 里只读 g_party 0x5da2db8 +0x51ec9(active)/+0x51ec8(host) 与 lanCanRespond，写 st.partyActive/st.partyHost/st.canRespond 并把它们加入 lastSig。纯读，不改状态、不改 host 判定。",
-      "evidence": {
-        "source": "unpacked/harness/baseline.js:2075-2082",
-        "before": "  const sig=net.ip+'|'+net.kind+'|'+net.gatewayIp+'|'+(hosting?1:0)+'|'+status+'|'+JSON.stringify(servers);\n  if(!did&&sig===lastSig)return;\n  lastSig=sig;\n  const arr=servers.map(s=>'{idx='+s.idx+',hostname='+q(s.hostname)+',map='+q(s.map)+',mode='+q(s.mode)+\n   ',clients='+(s.clients|0)+',maxclients='+(s.maxclients|0)+',ping='+(s.ping|0)+',islobby='+(s.islobby|0)+'}').join(',');\n  const src='local st=rawget(_G,\"ProjectWZMLanState\") or {};st.bridgeReady=true;st.ip='+q(net.ip)+\n   ';st.kind='+q(net.kind)+';st.gatewayIp='+q(net.gatewayIp)+';st.port=26016;st.hosting='+(hosting?'true':'false')+\n   ';st.status='+q(status)+';st.servers={'+arr+'};rawset(_G,\"ProjectWZMLanState\",st);return \"ok\"';",
-        "after": "  let pAct=0,pHost=0,pCan=0;\n  try{const pp=b.add(0x5da2db8);pAct=pp.add(0x51ec9).readU8()?1:0;pHost=pp.add(0x51ec8).readU8()?1:0;pCan=lanCanRespond()?1:0;}catch(_){}\n  const sig=net.ip+'|'+net.kind+'|'+net.gatewayIp+'|'+(hosting?1:0)+'|'+status+'|'+JSON.stringify(servers)+'|'+pAct+pHost+pCan;\n  if(!did&&sig===lastSig)return;\n  lastSig=sig;\n  const arr=servers.map(s=>'{idx='+s.idx+',hostname='+q(s.hostname)+',map='+q(s.map)+',mode='+q(s.mode)+\n   ',clients='+(s.clients|0)+',maxclients='+(s.maxclients|0)+',ping='+(s.ping|0)+',islobby='+(s.islobby|0)+'}').join(',');\n  const src='local st=rawget(_G,\"ProjectWZMLanState\") or {};st.bridgeReady=true;st.ip='+q(net.ip)+\n   ';st.kind='+q(net.kind)+';st.gatewayIp='+q(net.gatewayIp)+';st.port=26016;st.hosting='+(hosting?'true':'false')+\n   ';st.status='+q(status)+';st.servers={'+arr+'};st.partyActive='+pAct+';st.partyHost='+pHost+';st.canRespond='+pCan+';rawset(_G,\"ProjectWZMLanState\",st);return \"ok\"';"
-      }
-    }
-  ]
+ "schema": 1,
+ "kind": "baseline-source-patch",
+ "note": "严格受控的基线源补丁：每条只做一次精确 before->after 文本替换，before 取自 unpacked/harness/baseline.js 的只读原文，after 必须能用 restore 逐字节还原。新增补丁必须同步 tools/harness_patches.py 的 REVIEWED 摘要、tests/python/test_harness_patches.py 与 docs/decisions/0003-harness-patches.md。",
+ "patches": [
+  {
+   "id": "equipment-store-otherwzm-records",
+   "reason": "配装存储保留 otherwzm V1 records 模型和旧 V2 一次性迁移。保存只在待提交映射记录被改键，成功后才原地更新正式记录；失败时保留修改，等下一次真实保存事件合并提交。恢复字面量反映本次进程的有效记录，惰性生成并避免逐字符构造字符串。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:1212-1355",
+    "before": "(()=>{\n /* 配装存储 v2 —— JSON 树\n    旧版把每次写入当成一条独立 op 追加进数组：同一格改十次就存十条，\n    文件、启动时的 Lua 字面量、桥上的字符串一起变长，玩得越久越慢。\n    现在按 group → mode → path 存成嵌套树，同一路径只保留最后一次的值，\n    Lua 侧按「父节点先、叶子后」一次性重放。 */\n const file='/data/user/0/com.activision.callofduty.wzm310x/files/local-equipment.json';\n const V2='wzm-310-equipment-v2', V1='wzm-1797-equipment-v1';\n const MAX_LEAVES=50000, MAX_DEPTH=32;\n const RESERVED=['__index','__newindex','get','set','$v'];\n const groups=Object.create(null);\n let leaves=0, luaDirty=true, luaCache='', lastWriteAt=0, timer=0, wrote=0;\n\n const isScalar=v=>typeof v==='string'?v.length<=4096:(typeof v==='boolean')||(typeof v==='number'&&Number.isFinite(v));\n const okKey=k=>typeof k==='string'?(k.length>0&&k.length<128&&RESERVED.indexOf(k)<0)\n   :(Number.isInteger(k)&&k>=0&&k<65536);\n const okOp=o=>!!o&&Number.isInteger(o.group)&&o.group>=0&&o.group<65536\n   &&(o.mode===null||o.mode===undefined||Number.isInteger(o.mode))\n   &&Array.isArray(o.path)&&o.path.length>0&&o.path.length<=MAX_DEPTH\n   &&o.path.every(okKey)&&isScalar(o.value);\n const modeKey=m=>(m===null||m===undefined)?'n':String(m);\n function nodeFor(g,m,sure){\n  const mk=modeKey(m);\n  let G=groups[g];if(!G){if(!sure)return null;G=groups[g]=Object.create(null);}\n  let N=G[mk];if(!N){if(!sure)return null;N=G[mk]=Object.create(null);}\n  return N;\n }\n function setPath(g,m,path,value){\n  let node=nodeFor(g,m,true);\n  for(let i=0;i<path.length-1;i++){\n   const k=String(path[i]);\n   let nxt=node[k];\n   if(!nxt||typeof nxt!=='object'){if(leaves>=MAX_LEAVES)return false;nxt=node[k]=Object.create(null);}\n   node=nxt;\n  }\n  const last=String(path[path.length-1]);\n  const cur=node[last];\n  if(cur&&typeof cur==='object'){\n   if(cur['$v']===value)return false;\n   cur['$v']=value;luaDirty=true;return true;\n  }\n  if(cur===value)return false;\n  if(cur===undefined){if(leaves>=MAX_LEAVES)return false;leaves++;}\n  node[last]=value;luaDirty=true;return true;\n }\n function walk(node,path,visit){\n  if(node['$v']!==undefined&&path.length)visit(path.slice(),node['$v']);\n  const keys=Object.keys(node);\n  for(let i=0;i<keys.length;i++){\n   const k=keys[i];\n   if(k==='$v')continue;\n   const v=node[k];\n   path.push(k);\n   if(v&&typeof v==='object')walk(v,path,visit);else visit(path.slice(),v);\n   path.pop();\n  }\n }\n function readV2(obj){\n  if(!obj||obj.version!==V2||!obj.groups||typeof obj.groups!=='object')throw Error('Invalid equipment save');\n  for(const gs of Object.keys(obj.groups)){\n   const g=parseInt(gs,10);\n   if(!(g>=0&&g<65536))continue;\n   const modes=obj.groups[gs];\n   if(!modes||typeof modes!=='object')continue;\n   for(const ms of Object.keys(modes)){\n    const m=(ms==='n')?null:(/^[0-9]+$/.test(ms)?parseInt(ms,10):undefined);\n    if(m===undefined||(m!==null&&!Number.isInteger(m)))continue;\n    const node=modes[ms];\n    if(!node||typeof node!=='object')continue;\n    walk(node,[],(path,value)=>{if(okKey(path[path.length-1])&&isScalar(value))setPath(g,m,path,value);});\n   }\n  }\n }\n function readV1(obj){\n  if(!obj||obj.version!==V1||!Array.isArray(obj.records))throw Error('Invalid legacy equipment save');\n  for(const o of obj.records)if(okOp(o))setPath(o.group,o.mode,o.path,o.value);\n }\n function readFile(p){\n  let obj;try{obj=JSON.parse(File.readAllText(p));}catch(_){return false;}\n  if(obj&&obj.version===V2){readV2(obj);return false;}\n  if(obj&&obj.version===V1){readV1(obj);return true;}\n  throw Error('Unknown equipment save format');\n }\n let migrated=false;\n try{migrated=readFile(file);}\n catch(e){try{migrated=readFile(file+'.bak');}catch(_){}luaDirty=true;}\n const libc=Process.getModuleByName('libc.so');\n const rename=new NativeFunction(libc.getExportByName('rename'),'int',['pointer','pointer']);\n function move(a,b){return rename(Memory.allocUtf8String(a),Memory.allocUtf8String(b));}\n function luaStr(s){return '\"'+Array.from(s).map(c=>c==='\"'?'\\\\\"':c==='\\\\'?'\\\\\\\\':c.charCodeAt(0)<32?'\\\\'+c.charCodeAt(0).toString().padStart(3,'0'):c).join('')+'\"';}\n const luaScalar=v=>typeof v==='string'?luaStr(v):typeof v==='boolean'?String(v):String(v);\n function nodeLua(node){\n  let s='{';\n  if(node['$v']!==undefined)s+='[\"$v\"]='+luaScalar(node['$v'])+',';\n  for(const k of Object.keys(node)){\n   if(k==='$v')continue;\n   const v=node[k];\n   s+=(/^[0-9]+$/.test(k)?('['+k+']'):('['+luaStr(k)+']'))+'='+(v&&typeof v==='object'?nodeLua(v):luaScalar(v))+',';\n  }\n  return s+'}';\n }\n /* 只有真的需要引导（重启 / 重载）时才拼这份字面量；旧版每次保存都重拼一遍，\n    几百条之后光拼字符串就能卡出可见的掉帧。 */\n function bootLua(){\n  if(!luaDirty)return luaCache;\n  let out='if not rawget(_G,\"ProjectWZMSavedEquipment\") then rawset(_G,\"ProjectWZMSavedEquipment\",{';\n  for(const gs of Object.keys(groups)){\n   const modes=groups[gs];\n   for(const ms of Object.keys(modes))\n    out+='{group='+gs+',mode='+(ms==='n'?'nil':ms)+',t='+nodeLua(modes[ms])+'},';\n  }\n  luaCache=out+'}) end'+String.fromCharCode(10);\n  luaDirty=false;\n  return luaCache;\n }\n Object.defineProperty(globalThis,'labSavedEquipmentLua',{configurable:true,get(){try{return bootLua();}catch(_){return '';}}});\n globalThis.labEquipmentCount=()=>leaves;\n globalThis.labEquipmentStats=()=>({version:V2,leaves,groups:Object.keys(groups).length,writes:wrote,bytes:(luaCache||'').length});\n function commit(){\n  const text=JSON.stringify({version:V2,updated:new Date().toISOString(),groups});\n  File.writeAllText(file+'.tmp',text);\n  move(file,file+'.bak');\n  if(move(file+'.tmp',file)!==0)throw Error('Cannot commit equipment save');\n  lastWriteAt=Date.now();wrote++;\n  log('equipment-saved',{leaves:leaves,bytes:text.length});\n  return 'equipment-save-committed';\n }\n function scheduleCommit(){\n  if(timer)return;\n  const wait=Math.max(0,2000-(Date.now()-lastWriteAt));\n  timer=setTimeout(()=>{timer=0;try{commit();}catch(e){log('equipment-save-error',{e:String(e&&e.message||e).slice(0,80)});}},wait);\n }\n globalThis.labSaveEquipment=function(raw){\n  let all;try{all=JSON.parse(raw);}catch(_){return 'equipment-save-bad';}\n  if(!Array.isArray(all))return 'equipment-save-bad';\n  let changed=0;\n  for(const o of all){if(!okOp(o))continue;if(setPath(o.group,o.mode,o.path,o.value))changed++;}\n  if(!changed)return 'equipment-save-noop';\n  scheduleCommit();\n  return 'equipment-save-queued:'+changed;\n };\n if(migrated){try{commit();log('equipment-migrated',{leaves:leaves});}catch(e){log('equipment-migrate-error',{e:String(e).slice(0,80)});}}\n log('equipment-store-ready',{leaves:leaves,migrated:migrated});\n})();",
+    "after": "(()=>{\n /* 配装存储 v1 的 otherwzm records 模型。一次真源是本地文件中的 records，\n    每次新 UI VM 按记录重放；写入先进入待提交覆盖层，提交成功才替换正式记录，\n    失败则保留覆盖层，等待下一次真实保存事件，不把尚未落盘的数据当成已保存。 */\n const file='/data/user/0/com.activision.callofduty.wzm310x/files/local-equipment.json';\n const version='wzm-1797-equipment-v1', V2='wzm-310-equipment-v2';\n const MAX_RECORDS=50000;\n const records=new Map(), pending=new Map();\n const scalar=x=>typeof x==='string'?x.length<=4096:typeof x==='boolean'||(typeof x==='number'&&Number.isFinite(x));\n function valid(o){return !!o&&Number.isInteger(o.group)&&o.group>=0&&o.group<65536&&(o.mode===null||Number.isInteger(o.mode))&&Array.isArray(o.path)&&o.path.length>0&&o.path.length<=32&&o.path.every(k=>typeof k==='string'?k.length>0&&k.length<128&&!['__index','__newindex','get','set'].includes(k):Number.isInteger(k)&&k>=0&&k<65536)&&scalar(o.value);}\n const key=o=>JSON.stringify([o.group,o.mode,o.path]);\n function same(a,b){return !!a&&a.group===b.group&&a.mode===b.mode&&a.value===b.value&&a.path.length===b.path.length&&a.path.every((v,i)=>v===b.path[i]);}\n function put(out,g,m,path,value){const o={group:g,mode:m,path:path,value:value};if(valid(o))out.set(key(o),o);}\n function readV1(obj,out){\n  if(!Array.isArray(obj.records)||obj.records.length>MAX_RECORDS)throw Error('Invalid equipment save');\n  for(const o of obj.records)if(valid(o))out.set(key(o),o);\n }\n function readV2(obj,out){\n  if(!obj.groups||typeof obj.groups!=='object')throw Error('Invalid equipment save');\n  for(const gs of Object.keys(obj.groups)){\n   const g=parseInt(gs,10);if(!(g>=0&&g<65536))continue;\n   const modes=obj.groups[gs];if(!modes||typeof modes!=='object')continue;\n   for(const ms of Object.keys(modes)){\n    const m=ms==='n'?null:(/^[0-9]+$/.test(ms)?parseInt(ms,10):undefined);\n    if(m===undefined)continue;\n    const node=modes[ms];if(!node||typeof node!=='object')continue;\n    const path=[];\n    const walk=(n,depth)=>{\n     if(depth>32)return;\n     if(!n||typeof n!=='object'){if(path.length)put(out,g,m,path.slice(),n);return;}\n     if(n['$v']!==undefined&&path.length)put(out,g,m,path.slice(),n['$v']);\n     for(const k of Object.keys(n)){\n      if(k==='$v')continue;\n      if(path.length>=32)break;\n      path.push(/^[0-9]+$/.test(k)?parseInt(k,10):k);\n      walk(n[k],depth+1);\n      path.pop();\n     }\n    };\n    walk(node,0);\n   }\n  }\n }\n function load(p){\n  const obj=JSON.parse(File.readAllText(p));\n  const out=new Map();\n  if(obj&&obj.version===version){readV1(obj,out);return {map:out,v2:false};}\n  if(obj&&obj.version===V2){readV2(obj,out);return {map:out,v2:true};}\n  throw Error('Unknown equipment save format');\n }\n let loaded=null,primaryValid=false;\n try{loaded=load(file);primaryValid=true;}catch(e){try{loaded=load(file+'.bak');}catch(_){}}\n if(loaded)for(const [k,o] of loaded.map)records.set(k,o);\n const migrated=!!(loaded&&loaded.v2);\n const libc=Process.getModuleByName('libc.so');\n const rename=new NativeFunction(libc.getExportByName('rename'),'int',['pointer','pointer']);\n function move(a,b){return rename(Memory.allocUtf8String(a),Memory.allocUtf8String(b));}\n const luaSlash=String.fromCharCode(92),luaQuote=String.fromCharCode(34);\n function luaString(s){\n  let out=luaQuote,start=0;\n  for(let i=0;i<s.length;i++){\n   const c=s.charCodeAt(i);\n   if(c===34||c===92||c<32){\n    if(i>start)out+=s.slice(start,i);\n    out+=c===34?luaSlash+luaQuote:c===92?luaSlash+luaSlash:luaSlash+c.toString().padStart(3,'0');\n    start=i+1;\n   }\n  }\n  return out+s.slice(start)+luaQuote;\n }\n function luaPath(path){\n  let out='{';\n  for(let i=0;i<path.length;i++)out+=(i?',':'')+(typeof path[i]==='string'?luaString(path[i]):String(path[i]));\n  return out+'}';\n }\n function luaRecord(o){\n  return '{group='+o.group+',mode='+(o.mode===null?'nil':o.mode)+',path='+luaPath(o.path)+',value='+(typeof o.value==='string'?luaString(o.value):String(o.value))+'}';\n }\n let restoreText=null;\n Object.defineProperty(globalThis,'labSavedEquipmentLua',{configurable:true,get(){\n  if(restoreText===null){\n   const list=[];\n   if(!pending.size){for(const o of records.values())list.push(luaRecord(o));}\n   else{for(const [k,o] of records)if(!pending.has(k))list.push(luaRecord(o));for(const o of pending.values())list.push(luaRecord(o));}\n   restoreText='if not rawget(_G,\"ProjectWZMSavedEquipment\") then rawset(_G,\"ProjectWZMSavedEquipment\",{'+list.join(',')+'}) end\\n';\n  }\n  return restoreText;\n }});\n /* Read back before rotating. A short write can succeed at the File API even when storage is full. */\n globalThis.labCommitSave=function(path,text,rotate){\n  const tmp=path+'.tmp',bak=path+'.bak';\n  File.writeAllText(tmp,text);\n  if(File.readAllText(tmp)!==text)throw Error('Incomplete save: '+path);\n  if(rotate&&move(path,bak)!==0)throw Error('Cannot back up save: '+path);\n  if(move(tmp,path)!==0){\n   if(rotate&&move(bak,path)!==0){\n    const e=Error('Previous save retained in '+bak);e.primaryUnusable=true;throw e;\n   }\n   throw Error('Cannot commit save: '+path);\n  }\n };\n let lastError='';\n function targetRecords(){\n  const out=[];\n  if(!pending.size){for(const o of records.values())out.push(o);return out;}\n  for(const [k,o] of records)if(!pending.has(k))out.push(o);\n  for(const o of pending.values())out.push(o);\n  return out;\n }\n function persist(){\n  const list=targetRecords();\n  try{\n   if(list.length>MAX_RECORDS)throw Error('Too many equipment records');\n   const text=JSON.stringify({version:version,updated:new Date().toISOString(),records:list});\n   globalThis.labCommitSave(file,text,primaryValid);\n   primaryValid=true;lastError='';\n  }catch(e){\n   if(e&&e.primaryUnusable)primaryValid=false;\n   const msg=String(e&&e.message||e).slice(0,80);\n   if(msg!==lastError)log('equipment-save-error',{e:msg,pending:pending.size});\n   lastError=msg;\n   return false;\n  }\n  return true;\n }\n function finishPending(changes){\n  for(const k of pending.keys())records.delete(k);\n  for(const [k,o] of pending)records.set(k,o);\n  pending.clear();restoreText=null;\n  log('equipment-saved',{changes:changes,fields:records.size});\n }\n function commit(changes){\n  if(!persist())return false;\n  finishPending(changes);return true;\n }\n if(migrated&&persist())log('equipment-migrated',{fields:records.size});\n function recordsCount(){let n=records.size;for(const k of pending.keys())if(!records.has(k))n++;return n;}\n globalThis.labEquipmentCount=()=>recordsCount();\n globalThis.labEquipmentStats=()=>({version:version,records:records.size,pending:pending.size,bytes:restoreText===null?0:restoreText.length});\n globalThis.labSaveEquipment=function(raw){\n  let all;\n  try{all=JSON.parse(raw);}catch(e){log('equipment-save-bad',{bytes:String(raw).length});return 'equipment-save-bad';}\n  if(!Array.isArray(all)){log('equipment-save-bad',{bytes:String(raw).length});return 'equipment-save-bad';}\n  let changed=0;\n  for(const o of all){\n   if(!valid(o))continue;\n   const k=key(o),want=pending.has(k)?pending.get(k):records.get(k);\n   if(same(want,o))continue;\n   changed++;pending.delete(k);\n   const committed=records.get(k);\n   if(!committed||!same(committed,o))pending.set(k,o);\n  }\n  if(changed)restoreText=null;\n  if(!pending.size)return 'equipment-save-noop';\n  if(!changed)return commit(pending.size)?'equipment-save-committed':'equipment-save-error';\n  return commit(changed)?'equipment-save-committed':'equipment-save-error';\n };\n log('equipment-store-ready',{fields:records.size,migrated:migrated});\n})();"
+   }
+  },
+  {
+   "id": "boot-retry-reset-counters",
+   "reason": "帧末原生查表证实入口缺失才释放旧 VM，不以 Lua 内部错误判断。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3178-3178",
+    "before": "    if(status!==0){globalThis.labBootFn=false;globalThis.labBootStr=null;log('boot-retry-lost',{});}",
+    "after": "    if(status===-1){labUiBoot.invalidate('guide');return;}"
+   }
+  },
+  {
+   "id": "pump-lost-reset-vm",
+   "reason": "同址 VM 重建时不对 nil 执行 pcall，也不在生命周期切换当拍运行局域网或菜单分派。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3181-3198",
+    "before": "    /* 稳态：一次 getfield + pcall，没有字符串、没有解析 */\n    if(!globalThis.labPumpName)globalThis.labPumpName=Memory.allocUtf8String('__labPump');\n    getField(L,-10002,globalThis.labPumpName);\n    status=call(L,0,1,0);\n    if(status!==0){\n     /* 引擎切菜单/重载前端 UI 时会重建 Lua 状态，新状态地址常常复用旧地址，\n        只看 0xb7e0958 指针会漏判。这就是 4.1b「每 tick 重推」真正兜住的问题。\n        这里用「调用 __labPump 失败」来识别：报 nil 调用说明全局已经不在 → 立刻重推；\n        其它错误只计数，避免把 pump 自身的 bug 当成状态丢失。 */\n     const pe=(function(){try{const v=toString(L,-1,ptr(0));return v.isNull()?'':v.readUtf8String();}catch(_){return '';}})();\n     const lost=/attempt to call a nil value/.test(pe);\n     globalThis.labPumpFail=(globalThis.labPumpFail||0)+(lost?2:1);\n     if(globalThis.labPumpFail>1){\n      globalThis.labPumpFail=0;globalThis.labBooted=false;globalThis.labBootFn=false;\n      globalThis.labBootStr=null;globalThis.labVmSeen='';\n      log('pump-lost',{err:pe.slice(0,80)});\n     }\n    }else globalThis.labPumpFail=0;",
+    "after": "    if(!globalThis.labPumpName)globalThis.labPumpName=Memory.allocUtf8String('__labPump');\n    status=globalThis.labPumpSafe.invoke(L,globalThis.labPumpName);\n    if(status===-1){labUiBoot.invalidate('pump');return;}"
+   }
+  },
+  {
+   "id": "combat-ammo-firearms-only",
+   "reason": "6.6.0 的无限弹药循环把所有 readU16()!=0 的 15 个槽 +0x64 写 999，不区分枪械和物品，战区会连护甲板等物品计数槽一起写满（护甲板无法拾取，用户现场）。用同一 libgame 的 weaponClass(0x46c5720) 只对 1..6 类枪械槽写，保留无限弹药并停止污染其它槽。字段语义来自 baseline.js:2318/2336-2339 的 BR 武器过滤。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3269-3334",
+    "before": " globalThis.labCombatLocate=locate;\n let heldMove=0,heldFire=0,heldRecoil=0;\n setInterval(function(){\n  const c=globalThis.labCombatCfg||{};\n  const want=(c.move>1)||(c.fire>1)||(c.ammo>=1)||(c.recoil>0);\n  if(!want&&!heldMove&&!heldFire&&!heldRecoil)return;\n  locate(); if(!st.ok)return;\n  const ps=st.ps;\n  try{\n   if(c.move>1){ps.add(0x7b6c).writeFloat(c.move);heldMove=1;}\n   else if(heldMove){ps.add(0x7b6c).writeFloat(1);heldMove=0;}\n   if(c.fire>1){let v=Math.round(100/c.fire);if(v<1)v=1;if(v>255)v=255;ps.add(0x50a2).writeU8(v);heldFire=1;}\n   else if(heldFire){ps.add(0x50a2).writeU8(100);heldFire=0;}\n   if(c.recoil>0){\n    const w=ps.add(0xcc4).readU32();\n    if((w&0x2000)===0)ps.add(0xcc4).writeU32(w|0x2000);\n    ps.add(0x50a1).writeU8(0);heldRecoil=1;\n   }else if(heldRecoil){\n    const w=ps.add(0xcc4).readU32();\n    if(w&0x2000)ps.add(0xcc4).writeU32(w&~0x2000);\n    heldRecoil=0;\n   }\n   if(c.ammo>=1){\n    const n=(c.ammo>=2)?15:15;\n    for(let i=0;i<n;i++){\n     try{const s=ps.add(0xcfc+i*0x68);if(s.readU16()!==0)s.add(0x64).writeS32(999);}catch(_){}\n    }\n   }\n  }catch(_){}\n },1500);",
+    "after": " globalThis.labCombatLocate=locate;\n const labCombatWeaponClass=new NativeFunction(b.add(0x46c5720),'int',['pointer','int']);\n let heldMove=0,heldFire=0,heldRecoil=0;\n setInterval(function(){\n  const c=globalThis.labCombatCfg||{};\n  const want=(c.move>1)||(c.fire>1)||(c.ammo>=1)||(c.recoil>0);\n  if(!want&&!heldMove&&!heldFire&&!heldRecoil)return;\n  locate(); if(!st.ok)return;\n  const ps=st.ps;\n  try{\n   if(c.move>1){ps.add(0x7b6c).writeFloat(c.move);heldMove=1;}\n   else if(heldMove){ps.add(0x7b6c).writeFloat(1);heldMove=0;}\n   if(c.fire>1){let v=Math.round(100/c.fire);if(v<1)v=1;if(v>255)v=255;ps.add(0x50a2).writeU8(v);heldFire=1;}\n   else if(heldFire){ps.add(0x50a2).writeU8(100);heldFire=0;}\n   if(c.recoil>0){\n    const w=ps.add(0xcc4).readU32();\n    if((w&0x2000)===0)ps.add(0xcc4).writeU32(w|0x2000);\n    ps.add(0x50a1).writeU8(0);heldRecoil=1;\n   }else if(heldRecoil){\n    const w=ps.add(0xcc4).readU32();\n    if(w&0x2000)ps.add(0xcc4).writeU32(w&~0x2000);\n    heldRecoil=0;\n   }\n   if(c.ammo>=1){\n    for(let i=0;i<15;i++){\n     try{const s=ps.add(0xcfc+i*0x68);if(s.readU16()!==0){const k=labCombatWeaponClass(s,0);if(k>=1&&k<=6)s.add(0x64).writeS32(999);}}catch(_){}\n    }\n   }\n  }catch(_){}\n },1500);"
+   }
+  },
+  {
+   "id": "crash-export-tail-ldir",
+   "reason": "crash-last 的 tail 从 dir(/sdcard) 读 lab310.jsonl，但日志实际写在 LDIR(/data/user/0) → 导出的 tail 总是空。改读 LDIR。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js",
+    "before": " try{const L=File.readAllText(dir+'lab310.jsonl').split(String.fromCharCode(10));tail=L.slice(-60).join(String.fromCharCode(10));}catch(_){}",
+    "after": " try{const L=File.readAllText(LDIR+'lab310.jsonl').split(String.fromCharCode(10));tail=L.slice(-60).join(String.fromCharCode(10));}catch(_){}"
+   }
+  },
+  {
+   "id": "crash-export-frames24",
+   "reason": "crash-last 是唯一保留完整 backtrace 的文件，此前写入时只留前 8 帧，丢掉下层。24 与捕获时同长。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js",
+    "before": "  frames:(info.frames||[]).slice(0,8),last:info.last||'',assert:globalThis.labAssert||''};",
+    "after": "  frames:(info.frames||[]).slice(0,24),last:info.last||'',assert:globalThis.labAssert||''};"
+   }
+  },
+  {
+   "id": "crash-export-last-ldir",
+   "reason": "导出里的 crash/last.json 从 dir(/sdcard) 读，但 crashDir 是 LDIR(/data/user/0) → 总是 (none)。改读 LDIR。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js",
+    "before": "  try{text+='=== crash/last.json ==='+NL+File.readAllText(dir+'crash/last.json')+NL+NL;}catch(_){text+='=== crash/last.json === (none)'+NL+NL;}",
+    "after": "  try{text+='=== crash/last.json ==='+NL+File.readAllText(LDIR+'crash/last.json')+NL+NL;}catch(_){text+='=== crash/last.json === (none)'+NL+NL;}"
+   }
+  },
+  {
+   "id": "combat-freeze-bots-def",
+   "reason": "固定人机需要从 settings JSON 还原：COMBAT_DEF 加 freezeBots:[0,1]，否则 normMap 会静默丢掉这个新字段。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js",
+    "before": "  ammo:[0,1,2,3],recoil:[0,1]};",
+    "after": "  ammo:[0,1,2,3],recoil:[0,1],freezeBots:[0,1]};"
+   }
+  },
+  {
+   "id": "combat-freeze-bots-default",
+   "reason": "同上：COMBAT_DEFAULT 加 freezeBots:0，normMap 的规范默认值才存在。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js",
+    "before": " const COMBAT_DEFAULT={god:0,dmg:1,fire:1,move:1,ammo:0,recoil:0};",
+    "after": " const COMBAT_DEFAULT={god:0,dmg:1,fire:1,move:1,ammo:0,recoil:0,freezeBots:0};"
+   }
+  },
+  {
+   "id": "lan-party-host-state",
+   "reason": "ProjectWZMLanHosting 以显式主机意图和真实 party active/host 位为准。lanCanRespond 在显式停房后仍可能为真，不能再作为 OR 后备，否则单人会显示成主机。跨 UI VM 由持久 hostWanted 与原生 party 位保持。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2192",
+    "before": " function safeCanRespond(){try{return lanCanRespond()!==0;}catch(_){return false;}}",
+    "after": " function safeCanRespond(){try{return (globalThis.labLanHostWanted===true&&b.add(0x5da2db8).add(0x51ec9).readU8()!==0&&b.add(0x5da2db8).add(0x51ec8).readU8()!==0);}catch(_){return false;}}"
+   }
+  },
+  {
+   "id": "lan-reset-vm-state",
+   "reason": "每次回大厅都换 UI Lua VM；labLan 的 lastSig/lastCmd 在 JS 闭包里保留，导致新 VM 永远不重推 ProjectWZMLanState，且新 lab.lanCmdSeq 从 1 重来的命令被旧 lastCmd 吞掉。暴露幂等 resetVm()，由 lablanfix 的 sidekeep tick 在 labVmAt 变化时调用，只清 VM 缓存（lastSig/lastCmd/扫描状态），不重置 native hook，也不把 host 写盘。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2193",
+    "before": " return {tick,info:()=>({net,fix,status,servers})};",
+    "after": " function resetVm(){lastSig='';lastCmd='';autoIp='';autoUntil=0;retryIdx=-1;retryAt=0;scanUntil=0;nextAt=0;servers=[];status='READY';}\n return {tick,info:()=>({net,fix,status,servers}),resetVm};"
+   }
+  },
+  {
+   "id": "android10-exception-probe",
+   "reason": "TEMP DIAG: Android 10 XOM; capture first exception details before Thread.backtrace and abort handler to expose original signal.",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:1047",
+    "before": "   try{\n    const rec={time:Date.now(),type:details.type,address:details.address.toString(),module:'?',backtrace:[],frames:[]};",
+    "after": "   try{\n    try{\n     const __dx={type:String(details.type),address:details.address.toString(),pc:details.context.pc.toString(),sp:details.context.sp.toString(),lr:details.context.lr.toString(),tid:Process.getCurrentThreadId()};\n     try{__dx.operation=String(details.memory.operation);}catch(_){}\n     const __df=new File('/sdcard/Android/media/com.activision.callofduty.wzm310x/exc-first.json','w');__df.write(JSON.stringify(__dx));__df.close();\n    }catch(_){}\n    return false;\n    const rec={time:Date.now(),type:details.type,address:details.address.toString(),module:'?',backtrace:[],frames:[]};"
+   }
+  },
+  {
+   "id": "lan-state-party-signals",
+   "reason": "ProjectWZMLanState 推送 party active/host/canRespond 和 JS 持久 guest/revision。局内新 Lua VM 的 roster 不可用时，最小泵仍能从桥状态识别访客。revision 变化会强制推送，状态不变时仍跳过。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2075-2082",
+    "before": "  const sig=net.ip+'|'+net.kind+'|'+net.gatewayIp+'|'+(hosting?1:0)+'|'+status+'|'+JSON.stringify(servers);\n  if(!did&&sig===lastSig)return;\n  lastSig=sig;\n  const arr=servers.map(s=>'{idx='+s.idx+',hostname='+q(s.hostname)+',map='+q(s.map)+',mode='+q(s.mode)+\n   ',clients='+(s.clients|0)+',maxclients='+(s.maxclients|0)+',ping='+(s.ping|0)+',islobby='+(s.islobby|0)+'}').join(',');\n  const src='local st=rawget(_G,\"ProjectWZMLanState\") or {};st.bridgeReady=true;st.ip='+q(net.ip)+\n   ';st.kind='+q(net.kind)+';st.gatewayIp='+q(net.gatewayIp)+';st.port=26016;st.hosting='+(hosting?'true':'false')+\n   ';st.status='+q(status)+';st.servers={'+arr+'};rawset(_G,\"ProjectWZMLanState\",st);return \"ok\"';",
+    "after": "  let pAct=0,pHost=0,pCan=0,sGuest=0,sRev=0;\n  try{const pp=b.add(0x5da2db8);pAct=pp.add(0x51ec9).readU8()?1:0;pHost=pp.add(0x51ec8).readU8()?1:0;pCan=lanCanRespond()?1:0;}catch(_){}\n  try{const sess=globalThis.labLanSession;sGuest=sess&&sess.guest?1:0;sRev=sess?(sess.revision|0):0;}catch(_){}\n  const sig=net.ip+'|'+net.kind+'|'+net.gatewayIp+'|'+(hosting?1:0)+'|'+status+'|'+JSON.stringify(servers)+'|'+pAct+pHost+pCan+'|'+sGuest+'|'+sRev;\n  if(!did&&sig===lastSig)return;\n  lastSig=sig;\n  const arr=servers.map(s=>'{idx='+s.idx+',hostname='+q(s.hostname)+',map='+q(s.map)+',mode='+q(s.mode)+\n   ',clients='+(s.clients|0)+',maxclients='+(s.maxclients|0)+',ping='+(s.ping|0)+',islobby='+(s.islobby|0)+'}').join(',');\n  const src='local st=rawget(_G,\"ProjectWZMLanState\") or {};st.bridgeReady=true;st.ip='+q(net.ip)+\n   ';st.kind='+q(net.kind)+';st.gatewayIp='+q(net.gatewayIp)+';st.port=26016;st.hosting='+(hosting?'true':'false')+\n   ';st.status='+q(status)+';st.servers={'+arr+'};st.partyActive='+pAct+';st.partyHost='+pHost+';st.canRespond='+pCan+';st.lanGuest='+sGuest+';st.lanRevision='+sRev+';rawset(_G,\"ProjectWZMLanState\",st);return \"ok\"';"
+   }
+  },
+  {
+   "id": "pump-frame-owner",
+   "reason": "帧末 C 监听器是单一的 UI VM 和单调时钟来源。不同 VM 不共享错误、等候计数。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3092-3132",
+    "before": "/* ===== 4.2 桥：引导解析一次，稳态只调用 VM 内的 __labPump =====================\n   4.1b：每次 UI VM 返回都把 47 KB 主体拼成字符串 -> loadstring -> 执行。\n         JS 侧 50 KB 拷贝、游戏进程 50 KB 分配、LuaJIT 50 KB 重新解析、主体重跑，\n         每 0.3~3 秒一次。引擎 Lua 状态机被这样反复重入搞坏（libgame+0x4a880b8）。\n   4.2 ：首帧解析一次，主体留成 VM 里的 __labBody310；之后稳态只有\n         getfield(\"__labPump\") + pcall。引导没就绪时调用已编译函数重试，\n         不再重推源码。常态逻辑由引擎 UI 定时器（root:Wait）驱动。\n   d77 ：这段原来挂在 lua_pcall 上，onEnter/onLeave 都是 JS 回调。实测大厅\n         1160 次 pcall/秒，等于每秒 2320 次 JS 边界穿越，而真正要跑泵的只有\n         「距上次 >= 400 ms」的那几次。改成 CModule 在原生侧比指针和时钟，\n         只有到点才回调 JS：JS 侧从 1160 次/秒降到约 2.5 次/秒。 */\n/* 必须 64 字节：ctl[5]（原 lua_pcall 指针）在偏移 40，\n   只分配 32 字节会写到相邻内存，实测被覆盖后跳到野指针崩溃。 */\nconst LAB_CTL=Memory.alloc(64);\nLAB_CTL.writeU64(0);                       /* +0 下一次允许的 epoch ms */\nLAB_CTL.add(8).writeU64(Number(b.add(0xb7e0958)));  /* +8 UI VM 指针槽地址 */\nLAB_CTL.add(16).writeU64(0);               /* +16 调用计数 */\nLAB_CTL.add(24).writeU64(0);               /* +24 命中计数 */\nLAB_CTL.add(40).writeU64(0);               /* +40 原函数指针（replaceFast 后填） */\nfunction labSetNext(v){\n globalThis.labNext=v;\n try{LAB_CTL.writeU64(Number(v)||0);}catch(_){}\n}\nfunction labPumpAt(state){\n  if(busy)return;\n  /* d77：原来每次泵都把 VM 指针 toString() 再比字符串。\n     改成先比指针（NativePointer.equals），只有 VM 真的换了才生成字符串。 */\n  let vmPtr=null;\n  try{vmPtr=b.add(0xb7e0958).readPointer();}catch(_){return;}\n  if(vmPtr.isNull())return;\n  const vmSeen=globalThis.labVmPtr;\n  if(!vmSeen||!vmPtr.equals(vmSeen)){\n   /* 新的 UI VM：只需要重置两件事 —— 重推引导体、每 VM 的推次数。 */\n   globalThis.labVmPtr=vmPtr;\n   globalThis.labVmSeen=vmPtr.toString();\n   labSetNext(0);\n   globalThis.labBootStr=null;globalThis.labBootFn=false;globalThis.labBooted=false;globalThis.labPushN=0;globalThis.labPumpFail=0;\n   globalThis.labVmAt=Date.now();\n  }\n  const labNow=Date.now();\n  if(labNow<(globalThis.labNext||0))return;",
+    "after": "var labFrameDelay=0;\nfunction labPumpAt(state){\n  if(busy)return;\n  const vmSeen=globalThis.labVmPtr;\n  if(!vmSeen||!state.equals(vmSeen)){\n   labUiBoot.reset();\n   globalThis.labVmPtr=state;\n   globalThis.labVmSeen=state.toString();\n   globalThis.labBootFn=false;globalThis.labBooted=false;\n   globalThis.labPushN=0;globalThis.labLastLuaError=null;globalThis.labBootBytes=0;\n   globalThis.labWaitN=0;globalThis.labErrN=0;\n   globalThis.labVmAt=Date.now();\n  }"
+   }
+  },
+  {
+   "id": "pump-remove-pcall-hook",
+   "reason": "移除常驻 lua_pcall 的替换、原指针发布窗口、互斥锁与 JS 监听分支。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3376-3438",
+    "before": "/* 原生门控：只在「L == UI VM 指针 && 到点」时才回调 JS。\n     ctl[0]=下一次允许的 epoch ms  ctl[2]=调用计数  ctl[3]=命中计数  ctl[5]=原函数指针。\n     为什么用 replaceFast 而不是 Interceptor.attach：\n     Frida 17 里 `onLeave` 传 CModule 导出的 NativePointer 不会触发（实测计数恒 0），\n     只有 onEnter 生效；而泵必须在 pcall 返回后跑（否则会在外层 pcall 里重入 VM）。\n     replaceFast 接管后，C 先调原函数、返回后再判断，等价于 onLeave 但完全在原生侧。\n     任何一步不可用都退回原来的全量 JS 监听。 */\n   try{\n   if(typeof Interceptor.replaceFast!=='function')throw Error('replaceFast unavailable');\n   const pumpCb=new NativeCallback(function(state){\n   try{labPumpAt(state);}catch(e){try{log('pump-js-error',{e:String(e).slice(0,120)});}catch(_){}}\n   },'void',['pointer']);\n   /* 地址直接编译进 C：Frida/TinyCC 对 extern 标量的语义是「绑定地址处存放的值」，\n      指针/数组形式会多解一层（实测 extern u64* 读成 0，回调一进就崩）。 */\n   const ctlAddr=Number(LAB_CTL),slotAddr=Number(b.add(0xb7e0958));\n   const gate=new CModule(`\n   typedef unsigned long long u64;\n   extern void lab_pump(void *L);\n   extern int gettimeofday(void *tv, void *tz);\n   static u64 lab_now_ms(void){\n   struct { long sec; long usec; } tv;\n   if(gettimeofday(&tv,0)!=0)return 0;\n   return (u64)tv.sec*1000ULL+(u64)(tv.usec/1000);\n   }\n   int lab_pcall(void *L,int na,int nr,int ef){\n   volatile u64 *c=(volatile u64 *)${ctlAddr}ULL;\n   c[2]++;\n   int (*orig)(void*,int,int,int)=(int(*)(void*,int,int,int))(unsigned long long)c[5];\n   int rc=orig(L,na,nr,ef);\n   if(rc!=0)return rc;\n   void *ui=*(void **)${slotAddr}ULL;\n   if(!ui||L!=ui)return rc;\n   c[3]++;\n   u64 now=lab_now_ms();\n   if(now<c[0])return rc;\n   /* 原来这里写死 now+5000，把 JS 侧 labSetNext 算好的自适应间隔全部覆盖：\n      引导要 5 秒才走一步（实测 boot 25~36 秒），大厅清理/对局推进也一起变慢。\n      现在只保留 100ms 下限防重入风暴，其余听 JS 的。 */\n   lab_pump(L);\n   if(c[0]<now+100ULL)c[0]=now+100ULL;\n   return rc;\n   }\n   `,{lab_pump:pumpCb,\n      gettimeofday:Process.getModuleByName('libc.so').findExportByName('gettimeofday')});\n   /* 先拿 replacement，再 replaceFast 拿 original，再把 original 写回 ctl[5]。 */\n   const orig=Interceptor.replaceFast(b.add(0x47ded18),gate.lab_pcall);\n   LAB_CTL.add(40).writePointer(orig);\n   /* 必须保持引用：NativeCallback / CModule 被 GC 回收后，\n      钩子会跳到已经释放的代码页（实测就是这一步 SIGSEGV/SEGV_ACCERR）。 */\n   globalThis.labPumpGate={cb:pumpCb,cm:gate,ctl:LAB_CTL,orig:orig};\n   log('pump-gate-armed',{mode:'replace',addr:'0x47ded18'});\n   }catch(e){\n   log('pump-native-gate-failed',{e:String(e).slice(0,120)});\n   Interceptor.attach(b.add(0x47ded18),{onEnter(a){\n   if(busy){this.selected=false;return;}\n   this.state=a[0];\n   const ui=b.add(0xb7e0958).readPointer();\n   this.selected=!a[0].isNull()&&!ui.isNull()&&a[0].equals(ui);\n   },onLeave(){\n   if(!this.selected||busy)return;\n   labPumpAt(this.state);\n   }});\n   }",
+    "after": "/* Only the Com_Frame return listener owns Lua dispatch. */"
+   }
+  },
+  {
+   "id": "lan-search-full-reset",
+   "reason": "otherwzm 的搜索每次都 clear(-1,1)→reset()→search。baseline 只调 clear（0xf464e0）没调 0xf45d64 reset，搜索状态/旧槽位可能残留。scan 分支 clear 后直接补 `fn(0xf45d64,'void',[])()`；语义与上游相同，不改 clear 参数。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2130",
+    "before": " function tick(L){\n  const now=Date.now();\n  if(now<nextAt)return;\n  nextAt=now+250;\n  if(now>=netAt){net=readNet();netAt=now+2500;}\n  let cmd='';\n  try{\n   const mark=getTop(L);\n   try{getField(L,-10002,sCmd);const p=toString(L,-1,ptr(0));if(!p.isNull())cmd=p.readUtf8String()||'';}\n   finally{setTop(L,mark);}\n  }catch(_){return;}\n  let did=false;\n  if(cmd&&cmd!==lastCmd){\n   lastCmd=cmd;\n   const px=cmd.split('|'),op=px[1]||'',arg=clean(px[2]||'').trim();\n   /* d165：这里原来写的是 scan|joinip|join，于是下面那条 else-if(op==='join')\n      永远进不去 —— 页面点房间列表（'join' + 索引）会被当成一次广播扫描，\n      表现就是「点了没反应、一直在搜索」。join 单独走一个分支。 */\n   if(op==='scan'||op==='joinip'){\n    scanUntil=now+10000;autoIp='';autoUntil=0;\n    try{lanReset(-1,1);}catch(_){}\n",
+    "after": " function labLanJoinValidated(buf,pi){\n  buf.writeByteArray(new Uint8Array(512));\n  /* 0xf45f1c returns w0=0/1 (reverse/findings/lan-660-20261217.md); accept the bool bit only. */\n  if((lanSession(pi,buf)&1)===0)return 'session-false';\n  let nonempty=false;try{const b0=new Uint8Array(buf.readByteArray(0x54));for(let bi=0;bi<b0.length;bi++)if(b0[bi]){nonempty=true;break;}}catch(_){}\n  if(!nonempty)return 'entry-empty';\n  let prep=null;try{if(globalThis.labLanJoinPrepare)prep=globalThis.labLanJoinPrepare(buf);}catch(_){return 'prepare-threw';}\n  if(prep&&prep.ok===false)return 'prepare-failed';\n  if(prep&&prep.same)return 'same-party';\n  lanJoin(0,buf);return 'joined';\n }\n function tick(L){\n  const now=Date.now();\n  if(now<nextAt)return;\n  nextAt=now+250;\n  if(now>=netAt){net=readNet();netAt=now+2500;}\n  let cmd='';\n  try{\n   const mark=getTop(L);\n   try{getField(L,-10002,sCmd);const p=toString(L,-1,ptr(0));if(!p.isNull())cmd=p.readUtf8String()||'';}\n   finally{setTop(L,mark);}\n  }catch(_){return;}\n  let did=false;\n  if(cmd&&cmd!==lastCmd){\n   lastCmd=cmd;\n   const px=cmd.split('|'),op=px[1]||'',arg=clean(px[2]||'').trim();\n   /* d165：这里原来写的是 scan|joinip|join，于是下面那条 else-if(op==='join')\n      永远进不去 —— 页面点房间列表（'join' + 索引）会被当成一次广播扫描，\n      表现就是「点了没反应、一直在搜索」。join 单独走一个分支。 */\n   if(op==='scan'||op==='joinip'){\n    if(globalThis.labLanPendingTimer){clearInterval(globalThis.labLanPendingTimer);globalThis.labLanPendingTimer=null;}\n    globalThis.labLanPendingJoin=null;\n    scanUntil=now+10000;autoIp='';autoUntil=0;retryAt=now+300;\n    try{lanReset(-1,1);fn(0xf45d64,'void',[])();}catch(_){}\n"
+   }
+  },
+  {
+   "id": "lan-join-inline-clean-record-check",
+   "reason": "按 otherwzm gfx.laTick 的真实 join 逻辑：点 join 后先 search 一次（clear→0xf45d64 reset→search），用 300ms timer 等这次 search 返回的新列表里 hostname 对得上，才 lanSession→非空0x54记录→labLanJoinPrepare清旧party→lanJoin；8s找不到才结束。旧 rec 直接 join 会被主机重开/换网后旧地址带进 20s「无法连接至主机」。每次 lan-op 记录 join-search / join-fresh 的 why。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2146-2172",
+    "before": "    let joined=false;\n    try{\n     if(!isNaN(idx)&&idx>=0&&idx<lanCount()){\n      sessBuf.writeByteArray(new Uint8Array(512));\n      if(lanSession(idx,sessBuf)){status='正在加入对局 …';lanJoin(0,sessBuf);joined=true;}\n     }\n    }catch(e){status='加入失败';}\n    /* d180：房间列表是上一拍扫出来的，主机可能在这期间重开了对局 ——\n       session 失效时直接报「请重新搜索」等于让人再点一次。这里重扫一次并自动重试，\n       只重试一次（bounded），结果写进 lan-op 日志，下次用户报「点加入没反应」能直接看。 */\n    if(!joined){\n     retryIdx=isNaN(idx)?-1:idx;retryAt=now+1200;\n     status='房间已失效，正在重搜 …';\n     try{lanReset(-1,1);sendScan(null);if(net.gatewayIp)sendScan(net.gatewayIp);}catch(_){}\n     scanUntil=now+8000;\n    }\n    log('lan-op',{op:'join',idx:idx,ok:joined,srv:servers.length});\n",
+    "after": "    let why='';\n    try{\n     if(globalThis.labLanPendingTimer){clearInterval(globalThis.labLanPendingTimer);globalThis.labLanPendingTimer=null;}\n     globalThis.labLanPendingJoin=null;\n     const sel=servers[idx];\n     if(!isNaN(idx)&&idx>=0&&idx<lanCount()&&sel){\n      const targetHost=clean(sel.hostname||'').trim();\n      if(targetHost&&targetHost!=='LAN Host'){\n       /* The scan tick owns native calls. Keep identity fields so a same-name host cannot match a different room. */\n       globalThis.labLanPendingJoin={idx:idx,host:targetHost,map:clean(sel.map||''),mode:clean(sel.mode||''),start:now,until:now+8000,checkAt:now+300};\n       globalThis.labLanHostWanted=false;\n       servers=[];\n       try{lanReset(-1,1);fn(0xf45d64,'void',[])();sendScan(null);if(net.gatewayIp)sendScan(net.gatewayIp);if(net.gatewayIp!=='192.168.43.1'&&net.ip!=='192.168.43.1')sendScan('192.168.43.1');}catch(_){}\n       status='正在确认主机…';scanUntil=now+8000;retryIdx=-1;\n       log('lan-op',{op:'join-search',idx:idx,host:targetHost,srv:servers.length});\n      }else{why='empty-host';status='加入失败';}\n     }else{why='bad-index';status='加入失败';}\n    }catch(e){globalThis.labLanPendingJoin=null;status='加入失败';why='err:'+String(e).slice(0,80);}\n    did=true;\n    log('lan-op',{op:'join',idx:idx,ok:false,wait:!!globalThis.labLanPendingJoin,srv:servers.length,why:why});\n"
+   }
+  },
+  {
+   "id": "lan-join-drop-dead-retry",
+   "reason": "search-first join 分支把 retryIdx 设为 -1 后，baseline 的 d180 join-retry 永不进入（只有死变量还能为 -1）。它是一条绕过 labLanJoinPrepare、固定 lanSession(0) 的旧直调 lanJoin 路径。删除这 10 行死代码，加入只剩 search-first + labLanJoinPrepare 一条路。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2175-2185",
+    "before": "if(!did&&now>=scanUntil&&!autoIp){nextAt=now+1000;hosting=safeCanRespond();pushState(L,false);return;}\n  try{\n   hosting=safeCanRespond();\n   const list=readServers();\n   if(list.length>0&&status.indexOf('搜索')===0)status='发现 '+list.length+' 个房间';\n   if(retryIdx>=0&&now>=retryAt){\n    if(list.length>0){\n     sessBuf.writeByteArray(new Uint8Array(512));\n     if(lanSession(0,sessBuf)){status='正在加入对局 …';lanJoin(0,sessBuf);}\n     else status='加入失败：房间已关闭';\n     log('lan-op',{op:'join-retry',found:list.length,ok:true});\n    }else if(now>=scanUntil){status='未找到房间';log('lan-op',{op:'join-retry',found:0,ok:false});}\n    else retryAt=now+500;\n    if(list.length>0||now>=scanUntil)retryIdx=-1;\n   }\n   if(autoIp&&now<autoUntil&&list.length>0){\n    sessBuf.writeByteArray(new Uint8Array(512));\n    if(lanSession(0,sessBuf)){status='正在加入 '+autoIp+' …';autoIp='';lanJoin(0,sessBuf);did=true;}\n   }else if(autoIp&&now>=autoUntil){status='未发现 '+autoIp;autoIp='';}\n",
+    "after": "if(!did&&now>=scanUntil&&!autoIp&&!globalThis.labLanPendingJoin){nextAt=now+1000;hosting=safeCanRespond();pushState(L,false);return;}\n  try{\n   hosting=safeCanRespond();\n   const list=readServers();\n   if(list.length>0&&status.indexOf('搜索')===0)status='搜索到 '+list.length+' 个房间';\n   const pj=globalThis.labLanPendingJoin;\n   if(pj){\n    if(globalThis.labInMatch===1||globalThis.labLanHostWanted===true){\n     globalThis.labLanPendingJoin=null;status='已取消加入';log('lan-op',{op:'join-search',idx:pj.idx,ok:false,why:'left-menu'});\n    }else if(now>=pj.until){\n     globalThis.labLanPendingJoin=null;status='未找到原主机';log('lan-op',{op:'join-search',idx:pj.idx,ok:false,found:list.length,why:'timeout'});\n    }else if(now>=pj.checkAt&&list.length>0){\n     const matches=list.filter(x=>x.hostname===pj.host&&x.map===pj.map&&x.mode===pj.mode);\n     if(matches.length>1){\n      globalThis.labLanPendingJoin=null;status='房间信息不唯一';log('lan-op',{op:'join-search',idx:pj.idx,ok:false,found:matches.length,why:'ambiguous'});\n     }else if(matches.length===1){\n      const pi=matches[0].idx;\n      const result=labLanJoinValidated(sessBuf,pi);\n      let ok=result==='joined'||result==='same-party',why2=result;\n      if(result==='joined'||result==='same-party'){globalThis.labLanPendingJoin=null;status=result==='joined'?'正在加入…':'已在房间中';}\n      else if(result==='entry-empty'||result==='session-false'){pj.checkAt=now+500;}\n      else{globalThis.labLanPendingJoin=null;status='无法退出当前队伍';}\n      log('lan-op',{op:'join-fresh',idx:pi,ok:ok,srv:servers.length,why:why2});\n     }\n    }\n   }   if(autoIp){\n    if(globalThis.labInMatch===1||globalThis.labLanHostWanted===true){\n     autoIp='';status='已取消加入';log('lan-op',{op:'join-auto',ok:false,why:'left-menu'});\n    }else if(now>=autoUntil){\n     status='未找到 '+autoIp;log('lan-op',{op:'join-auto',ok:false,why:'timeout'});autoIp='';\n    }else if(list.length>1){\n     status='房间信息不唯一';log('lan-op',{op:'join-auto',ok:false,found:list.length,why:'ambiguous'});autoIp='';\n    }else if(list.length===1&&now>=retryAt){\n     const result=labLanJoinValidated(sessBuf,list[0].idx);\n     if(result==='joined'){status='正在加入 '+autoIp+' …';autoIp='';did=true;}\n     else if(result==='same-party'){status='已在房间中';autoIp='';}\n     else if(result==='entry-empty'||result==='session-false'){retryAt=now+500;}\n     else{status='无法退出当前队伍';autoIp='';}\n     log('lan-op',{op:'join-auto',ok:result==='joined'||result==='same-party',why:result,found:list.length});\n    }\n   }\n"
+   }
+  },
+  {
+   "id": "settings-valid-primary",
+   "reason": "从备份恢复时保护现有备份，避免损坏的主文件覆盖唯一可读副本。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:1372-1373",
+    "before": " try{accept(JSON.parse(File.readAllText(file)));}catch(_){}\n if(!saved){try{accept(JSON.parse(File.readAllText(file+'.bak')));}catch(_){}}",
+    "after": " try{accept(JSON.parse(File.readAllText(file)));}catch(_){}\n let settingsPrimaryValid=!!saved;\n if(!saved){try{accept(JSON.parse(File.readAllText(file+'.bak')));}catch(_){}}"
+   }
+  },
+  {
+   "id": "settings-verified-commit",
+   "reason": "磁盘满或临时文件写不全时保留已提交的设置。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:1483-1485",
+    "before": "     File.writeAllText(file+'.tmp',JSON.stringify({version,updated:new Date().toISOString(),settings:v}));\n     move(file,file+'.bak');\n     if(move(file+'.tmp',file)!==0)throw Error('Cannot commit settings save');",
+    "after": "     globalThis.labCommitSave(file,JSON.stringify({version,updated:new Date().toISOString(),settings:v}),settingsPrimaryValid);\n     settingsPrimaryValid=true;"
+   }
+  },
+  {
+   "id": "pump-frame-delay",
+   "reason": "JS 只把调度间隔交还原生帧末监听器，墙钟仅用于调试显示。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3265-3266",
+    "before": "   try{labSetNext(Date.now()+labTickDelay(globalThis.labLastResult,via));}\n   catch(_){labSetNext(Date.now()+900);}",
+    "after": "   labFrameDelay=labTickDelay(globalThis.labLastResult,via);\n   globalThis.labNext=Date.now()+labFrameDelay;"
+   }
+  },
+  {
+   "id": "pump-ready-delay",
+   "reason": "引导成功后只保留 VM 内已编译函数，统计真实推送次数。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3218-3223",
+    "before": "   if(status===0&&result.indexOf('boot-ok:')===0&&!globalThis.labBooted){\n    globalThis.labBooted=true;globalThis.labPushN=0;\n    globalThis.labEquipApplied=true;\n    labSetNext(0);\n    log('boot-ready',{r:result,ms:Date.now()-labBootT0,bytes:globalThis.labBootBytes||0,pushes:globalThis.labPushN||0});\n   }",
+    "after": "   if(status===0&&result.indexOf('boot-ok:')===0&&!globalThis.labBooted){\n    globalThis.labBooted=true;\n    log('boot-ready',{r:result,ms:Date.now()-labBootT0,bytes:globalThis.labBootBytes||0,pushes:globalThis.labPushN||0});\n    globalThis.labPushN=0;\n   }"
+   }
+  },
+  {
+   "id": "pump-boot-compile",
+   "reason": "先确定 UI 用途和就绪状态。只有确认入口可调用才进入引导函数。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3152-3177",
+    "before": "   }else if(!globalThis.labBooted&&!globalThis.labBootFn){\n    /* 这个 UI VM 里还没有我们的代码：推一次引导体。\n       每 VM 最多 4 次 —— VM 反复重建时，这是唯一会重复解析 129 KB 的地方。 */\n    via='boot';\n    const pushN=(globalThis.labPushN=(globalThis.labPushN||0)+1);\n    if(pushN>4){labSetNext(Date.now()+10000);if(pushN===5)log('boot-push-throttled',{n:pushN});return;}\n    if(!globalThis.labBootStr){\n     try{globalThis.labBootStr=labBuildBootSource();}\n     catch(e){log('boot-source-error',{e:String(e).slice(0,160)});}\n    }\n    let loadOk=false;\n    if(globalThis.labBootStr){\n     getField(L,-10002,loader);pushString(L,globalThis.labBootStr);\n     loadOk=call(L,1,1,0)===0;\n     if(loadOk)globalThis.labBootFn=true;\n     else{const le=toString(L,-1,ptr(0));log('boot-load-error',{s:status,e:le.isNull()?null:le.readUtf8String().slice(0,300)});}\n    }\n    if(loadOk)status=call(L,0,1,0);\n   }else if(!globalThis.labBooted){\n    /* 引导体已在 VM 里：每拍调用一次已编译的 __labGuide310，直到 boot-ok。\n       失败只可能是 VM 被换掉（新状态常复用旧地址）—— 下拍重推一次。 */\n    via='boot-retry';\n    if((globalThis.labErrN||0)>20){labSetNext(Date.now()+60000);return;}\n    if(!globalThis.labBodyName)globalThis.labBodyName=Memory.allocUtf8String('__labGuide310');\n    getField(L,-10002,globalThis.labBodyName);\n    status=call(L,0,1,0);",
+    "after": "   }else if(!globalThis.labBooted&&!globalThis.labBootFn){\n    via='boot';\n    status=labUiBoot.load(L,top);\n   }else if(!globalThis.labBooted){\n    via='boot-retry';\n    if(!globalThis.labBodyName)globalThis.labBodyName=Memory.allocUtf8String('__labGuide310');\n    status=globalThis.labPumpSafe.invoke(L,globalThis.labBodyName);"
+   }
+  },
+  {
+   "id": "pump-ui-source",
+   "reason": "仅在大厅就绪时读取动态配装和设置，页面由调用方独立传入。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2970-2975",
+    "before": "function labBuildBootSource(){\n\n   const devBody=labDevSource('dev_body.lua'),devPage=labDevSource('dev_page.lua');\n   globalThis.labDevMode=!!(devBody||devPage);\n   if(globalThis.labDevMode)log('dev-override',{body:!!devBody,page:!!devPage,bytes:(devBody||'').length});\n   const options=[];",
+    "after": "function labBuildBootSource(devBody){\n   const options=[];"
+   }
+  },
+  {
+   "id": "pump-page-argument",
+   "reason": "通过已编译 chunk 的第一个参数交付页面，避免逐 VM 转义、复制和解析页面字面量。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3018-3019",
+    "before": "   /* 页面源码内联进 VM：不再写 /sdcard、不再 loadfile（FUSE 读盘会阻塞主线程） */\n   pre+='rawset(_G,\"ProjectWZMPageSource\",'+JSON.stringify(devPage||LAB_PAGE_LUA)+');';",
+    "after": "   pre+='rawset(_G,\"ProjectWZMPageSource\",(...));';"
+   }
+  },
+  {
+   "id": "crash-export-complete",
+   "reason": "历史崩溃记录含 JSON 与日志尾部，截断会破坏结构并丢失末尾栈帧。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:1202-1202",
+    "before": "  try{text+='=== files/crash-last.json ==='+NL+File.readAllText('/data/user/0/com.activision.callofduty.wzm310x/files/crash-last.json').slice(0,4000)+NL+NL;}catch(_){}",
+    "after": "  try{text+='=== files/crash-last.json ==='+NL+File.readAllText('/data/user/0/com.activision.callofduty.wzm310x/files/crash-last.json')+NL+NL;}catch(_){}"
+   }
+  },
+  {
+   "id": "pump-error-context",
+   "reason": "区分编译或调用失败与 VM 缺少入口，记录变化的错误和上一步状态，避免重复读栈。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:3200-3203",
+    "before": "   const value=toString(L,-1,ptr(0));\n   result=value.isNull()?'':value.readUtf8String();\n   if(status!==0&&!result){const ee=toString(L,-1,ptr(0));result=ee.isNull()?'(lua-error)':ee.readUtf8String();}\n   globalThis.labLastResult=result;",
+    "after": "   const value=toString(L,-1,ptr(0));\n   result=value.isNull()?'':value.readUtf8String();\n   if(status!==0){\n    if(!result)result='(lua-error)';\n    const detail=result.slice(0,240);\n    if(detail!==globalThis.labLastLuaError){\n     log('lua-call-error',{via:via,status:status,error:detail,previous:String(globalThis.labLastResult||'').slice(0,90)});\n     globalThis.labLastLuaError=detail;\n    }\n   }else globalThis.labLastLuaError=null;\n   globalThis.labLastResult=result;"
+   }
+  },
+  {
+   "id": "diagnostic-process-sample",
+   "reason": "一次读取内核 VmRSS 和 Threads，消除与全局线程控制器重名、固定 4K 页换算和枚举全部线程。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:285-286",
+    "before": "function labRss(){try{const m=File.readAllText('/proc/self/statm').trim().split(/\\s+/);return Math.round(Number(m[1])*4096/1048576);}catch(_){return null;}}\nfunction labThreads(){try{return Process.enumerateThreads().length;}catch(_){return null;}}",
+    "after": "function labProcessSample(){\n let status;\n try{status=File.readAllText('/proc/self/status');}\n catch(_){return {rss:null,thr:null};}\n const rss=/^VmRSS:\\s+(\\d+)\\s+kB/m.exec(status);\n const threads=/^Threads:\\s+(\\d+)/m.exec(status);\n return {rss:rss?Math.round(Number(rss[1])/1024):null,thr:threads?Number(threads[1]):null};\n}\nfunction labRss(){return labProcessSample().rss;}"
+   }
+  },
+  {
+   "id": "diagnostic-memory-tick",
+   "reason": "复用既有分钟采样周期，独立于 labThreads 控制器的初始化状态。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:362-362",
+    "before": "try{setInterval(function(){log('mem',{rss:labRss(),thr:labThreads()});},60000);}catch(_){}",
+    "after": "setInterval(function(){log('mem',labProcessSample());},60000);"
+   }
+  },
+  {
+   "id": "crash-export-first-line",
+   "reason": "保留完整日志的首条记录，只有跨字节窗口的残行需要丢弃。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:1176-1178",
+    "before": "    if(s.length>262144)s=s.slice(-262144);\n    const cut=s.indexOf(NL);\n    if(cut>0)s=s.slice(cut+1);",
+    "after": "    if(s.length>262144){\n     const start=s.length-262144;\n     const next=s.charAt(start-1)===NL?start:s.indexOf(NL,start)+1;\n     s=next?s.slice(next):'';\n    }"
+   }
+  },
+  {
+   "id": "texture-native-state",
+   "reason": "贴图只覆盖一个 dvar，无需持有字符串映射表。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2853-2855",
+    "before": "  const tiers = [0, 1, 4];\n  const overrides = new Map();\n  let restore;",
+    "after": "  const tiers = [0, 1, 4];\n  let restore;"
+   }
+  },
+  {
+   "id": "texture-native-listener",
+   "reason": "引擎写 dvar 时只在原生层比较节点，选项变更才发布新偏好。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:2891-2900",
+    "before": "    if (!hook) {\n      hook = Interceptor.attach(base.add(0x143b1a8), {\n        onEnter(args) {\n          const value = overrides.get(args[0].toString());\n          if (value !== undefined) args[1] = ptr(value);\n        }\n      });\n    }\n    overrides.clear();\n    overrides.set(picmip.toString(), bias);",
+    "after": "    if (!hook) hook = labTextureListener(base.add(0x143b1a8), picmip, bias);\n    else hook.update(picmip, bias);"
+   }
+  },
+  {
+   "id": "diagnostic-exit-stage",
+   "reason": "退出记录保留最近五次调度的阶段与耗时，不记录冒号后的配装或姓名内容，不干涉引擎控制流。",
+   "evidence": {
+    "source": "unpacked/harness/baseline.js:1613-1613",
+    "before": "  Interceptor.attach(Process.getModuleByName('libc.so').getExportByName('exit'),{onEnter(args){labLog({event:'exit',code:args[0].toInt32(),stack:Thread.backtrace(this.context,Backtracer.ACCURATE).map(loc)});}});",
+    "after": "  Interceptor.attach(Process.getModuleByName('libc.so').getExportByName('exit'),{onEnter(args){\n    const stage=s=>String(s||'').split(':',1)[0].slice(0,64);\n    labLog({event:'exit',code:args[0].toInt32(),booted:!!globalThis.labBooted,\n      guide:!!globalThis.labBootFn,pushes:globalThis.labPushN||0,\n      stage:stage(globalThis.labLastResult),recent:(globalThis.labRing||[]).slice(-5).map(stage),\n      stack:Thread.backtrace(this.context,Backtracer.ACCURATE).map(loc)});\n  }});"
+   }
+  }
+ ]
 }

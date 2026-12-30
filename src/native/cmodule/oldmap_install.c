@@ -123,7 +123,7 @@ static int cut(const char *from, const char *to, S64 off, S64 len) {
 }
 static int step_range(void **chp, int *fdp, const char *url, const char *path, S64 off, S64 len, S64 whole, const char *sha) {
   char hex[41], rng[64], tmp[512];
-  if (fsize(path) == len) { ST[3] += len; return 1; }
+  if (fsize(path) == len && (sha[0] == '-' || (fsha(path, hex) && meq(hex, sha, 40)))) { ST[3] += len; return 1; }
   int n = slen(path); if (n > 500) { sfail("path too long", path); return 0; } mcpy(tmp, path, (UP)n); mcpy(tmp + n, ".part", 6);
   u2s(rng, off); n = slen(rng); rng[n++] = '-'; u2s(rng + n, off + len - 1);
   int tries;
@@ -178,22 +178,39 @@ static int oz(const B *src, long clen, B *dst, long dlen) {
   if (!OMS.odmem) return 0;
   return oodle(src, clen, dst, dlen, 1, 0, 0, 0, 0, 0, 0, OMS.odmem, 0x6d0d8, 3) == dlen;
 }
+/* 全量 54,595 条共享 xsub 索引的 max(dec)=32,147,600（另 6 份 xpak 最大 1,346,080）；
+   64 MiB 给真实块留约 2x 余量，只挡离谱的 u32，不是逐图精确上限。 */
+#define CHUNK_DEC_MAX 0x4000000u
 static int chunk_out(Out *o, B *c, S64 n) {
   if (n < 0x17 || c[0] != 0x1d || c[1] != 0xf0) { out_put(o, c, (UP)n); return 1; }
-  int nb = c[0x16], i; B *p = c + 0x17;
-  for (i = 0; i < nb; i++, p += 21) {
-    U comp = rd32(p + 1), dec = rd32(p + 5), off = rd32(p + 9);
-    if ((S64)off + comp > n) { sfail("bad chunk", 0); return 0; }
-    B *d = f_malloc(dec + 64); if (!d) { sfail("no memory", 0); return 0; }
-    if (!oz(c + off, comp, d, dec)) { f_free(d); sfail("oodle failed in a chunk", 0); return 0; }
-    out_put(o, d, dec); f_free(d);
+  /* 4.0.0 chunks chain parts through +0x0e; each part has its own relative block offsets. */
+  S64 p0 = 0;
+  for (;;) {
+    if (p0 + 0x17 > n) { sfail("bad chunk header", 0); return 0; }
+    int nb = c[p0 + 0x16], i; B *p = c + p0 + 0x17;
+    if ((S64)nb * 21 > n - p0 - 0x17) { sfail("bad chunk header", 0); return 0; }
+    for (i = 0; i < nb; i++, p += 21) {
+      U comp = rd32(p + 1), dec = rd32(p + 5), off = rd32(p + 9);
+      if (comp == 0 || (S64)off < 0x17 || p0 + (S64)off > n || (S64)comp > n - p0 - (S64)off) { sfail("bad chunk", 0); return 0; }
+      if (dec > CHUNK_DEC_MAX) { sfail("bad chunk dec", 0); return 0; }
+      B *d = f_malloc((UP)dec + 64); if (!d) { sfail("no memory", 0); return 0; }
+      if (!oz(c + p0 + off, (long)comp, d, (long)dec)) { f_free(d); sfail("oodle failed in a chunk", 0); return 0; }
+      out_put(o, d, dec); f_free(d);
+    }
+    S64 nx = rd32(c + p0 + 0x0e);
+    if (nx <= p0 || nx + 0x17 > n || c[nx] != 0x1d || c[nx + 1] != 0xf0) break;
+    p0 = nx;
   }
   return 1;
 }
 static int step_ff(const char *in, const char *outp) {
   int fd = f_open(in, O_RDONLY, 0); if (fd < 0) { sfail("cannot read", in); return 0; }
-  B h[0xe0 + 12]; if (f_pread(fd, h, sizeof h, 0) != (long)sizeof h || !meq(h, "IWffn100", 8)) { f_close(fd); sfail("not a fastfile", in); return 0; }
-  Q total = rd64(h + 0x38); S64 pos = 0xe0 + 12; Out o; if (!out_open(&o, outp, 0)) { f_close(fd); sfail("cannot write", outp); return 0; }
+  B h[0x400]; long hn = f_pread(fd, h, sizeof h, 0);
+  if (hn < 0xe0 + 12 || !meq(h, "IWffn100", 8)) { f_close(fd); sfail("not a fastfile", in); return 0; }
+  /* 2.11.3/3.10 put the IWC group at 0xe0; 4.0.0 fastfiles prepend a TAFF block. */
+  S64 g = 0xe0; while (g + 4 <= hn && !meq(h + g, "\x02IWC", 4)) g += 4;
+  if (g + 12 > hn) { f_close(fd); sfail("not a fastfile", in); return 0; }
+  Q total = rd64(h + 0x38); S64 pos = g + 12; Out o; if (!out_open(&o, outp, 0)) { f_close(fd); sfail("cannot write", outp); return 0; }
   B *cb = f_malloc(0x20000), *db = f_malloc(0x10000 + 64); int ok = cb && db;
   ST[4] = (S64)total;
   while (ok && (Q)o.tot < total) {
@@ -216,11 +233,14 @@ static int vget(int fd, B *buf, U *bp, U *bn, Q *v) {
 }
 static int step_apply(const char *ops, const char *outp, S64 size, const char *xhex, int ns, char **srcs) {
   int sfd[64]; S64 soff[65]; int i; soff[0] = 0;
-  if (ns > 64) { sfail("too many sources", 0); return 0; }
+  if (ns < 0 || ns > 64) { sfail("too many sources", 0); return 0; }
   for (i = 0; i < ns; i++) { sfd[i] = f_open(srcs[i], O_RDONLY, 0); if (sfd[i] < 0) { sfail("cannot read", srcs[i]); while (i--) f_close(sfd[i]); return 0; } soff[i + 1] = soff[i] + f_lseek(sfd[i], 0, 2); }
-  int ofd = f_open(ops, O_RDONLY, 0); Out o; int ok = 1;
-  if (ofd < 0 || !out_open(&o, outp, 0)) { sfail("cannot open ops / output", outp); ok = 0; }
+  int ofd = f_open(ops, O_RDONLY, 0); Out o = {0}; int opened = 0; int ok = 1;
+  if (ofd < 0) { sfail("cannot open ops", outp); ok = 0; }
+  else if (!out_open(&o, outp, 0)) { sfail("cannot open output", outp); ok = 0; out_close(&o); }
+  else opened = 1;
   B *ib = f_malloc(65536), *tb = f_malloc(1 << 20); U bp = 0, bn = 0; Q prev = 0; ST[4] = size;
+  if (!ib || !tb) { ok = 0; sfail("no memory", 0); }
   while (ok) {
     if (bp == bn) { long k = f_read(ofd, ib, 65536); if (k <= 0) break; bn = (U)k; bp = 0; }
     B t = ib[bp++]; Q a, n;
@@ -239,8 +259,8 @@ static int step_apply(const char *ops, const char *outp, S64 size, const char *x
   if (ofd >= 0) f_close(ofd);
   for (i = 0; i < ns; i++) f_close(sfd[i]);
   f_free(ib); f_free(tb);
-  Q h = xx_end(&o.x); S64 tot = o.tot;
-  if (!out_close(&o) && ok) { ok = 0; sfail("write failed", outp); }
+  Q h = 0; S64 tot = 0;
+  if (opened) { h = xx_end(&o.x); tot = o.tot; if (!out_close(&o)) { if (ok) sfail("write failed", outp); ok = 0; } }
   if (ok && tot != size) { ok = 0; sfail("wrong size", outp); }
   if (ok) { char hx[17]; const char *H = "0123456789abcdef"; for (i = 0; i < 16; i++) hx[i] = H[(h >> (60 - 4 * i)) & 15]; hx[16] = 0; if (!meq(hx, xhex, 16)) { ok = 0; sfail("checksum mismatch", outp); } }
   return ok;
@@ -271,8 +291,11 @@ static void *work(void *arg) {
     if ((p[0] == 'G' || p[0] == 'H') && p[1] == ' ') {
       char *q = p; int n = 0; while ((q[0] == 'G' || q[0] == 'H') && q[1] == ' ') { n++; while (*q && *q != '\n') q++; if (!*q) break; q++; }
       if (n >= 8) {
-        char **ls = f_malloc(sizeof(char *) * (UP)n); DJ *jb = f_malloc(sizeof(DJ) * 4); int i, nt = 4, bad = 0;
-        if (!ls || !jb) { sfail("no memory", 0); ST[0] = 3; return 0; }
+        /* Classic recipes have ~1,900 tiny CDN objects: four connections serialise by round-trip latency.
+         * Larger queues use eight keep-alive workers (still well below upstream's 12 for BO6 plans). */
+        int nt = n >= 500 ? 8 : 4;
+        char **ls = f_malloc(sizeof(char *) * (UP)n); DJ *jb = f_malloc(sizeof(DJ) * (UP)nt); int i, bad = 0;
+        if (!ls || !jb) { f_free(ls); f_free(jb); sfail("no memory", 0); ST[0] = 3; return 0; }
         q = p; for (i = 0; i < n; i++) { ls[i] = q; while (*q && *q != '\n') q++; if (*q) *q++ = 0; }
         ST[3] = 0; ST[4] = 0;
         for (i = 0; i < nt; i++) { jb[i].lines = ls; jb[i].n = n; jb[i].t = i; jb[i].nt = nt; jb[i].fail = 0; jb[i].ch = 0; jb[i].fd = -1; jb[i].thr = 0; if (f_pthread_create(&jb[i].thr, 0, dl_thread, &jb[i]) != 0) { jb[i].thr = 0; dl_thread(&jb[i]); } }
@@ -289,16 +312,20 @@ static void *work(void *arg) {
     else if (op[0] == 'H') { char *u = tok(), *pa = tok(), *of = tok(), *ln = tok(), *wh = tok(), *sh = tok(); ST[4] = num(ln); ok = u && pa && sh && step_range(&OMS.ch, &OMS.dl_fd, u, pa, num(of), num(ln), num(wh), sh); if (!sh) sfail("bad plan line", op); }
     else if (op[0] == 'L') { char *pa = tok(), *sz = tok(), *sh = tok(); ok = pa && sh && step_check(pa, num(sz), sh); }
     else if (op[0] == 'R') {   /* any number of pieces, streamed */
-      char *out = tok(); S64 n = num(tok()), j; Out o; B *b = f_malloc(1 << 20); ok = out && b && n >= 0 && out_open(&o, out, 0);
+      char *out = tok(); S64 n = num(tok()), j; Out o = {0}; int opened = 0; B *b = f_malloc(1 << 20);
+      ok = out && b && n >= 0;
+      if (ok) { opened = out_open(&o, out, 0); if (!opened) out_close(&o); ok = opened; }
       if (!ok) sfail("cannot write", out);
       for (j = 0; ok && j < n; j++) { char *pp = tok(); S64 po = num(tok()), pl = num(tok()), d = 0;
         if (!pp || po < 0 || pl < 0) { ok = 0; sfail("bad plan line", op); break; }
         while (ok && d < pl) { S64 k = pl - d; if (k > (1 << 20)) k = 1 << 20; ok = read_piece(pp, po + d, k, b); if (ok) out_put(&o, b, (UP)k); d += k; } }
       if (b) f_free(b);
-      if (out && !out_close(&o) && ok) { ok = 0; sfail("write failed", out); }
+      if (opened && !out_close(&o) && ok) { ok = 0; sfail("write failed", out); }
     }
     else if (op[0] == 'K') {   /* n chunks of <= 64 pieces each, each decoded */
-      char *out = tok(); S64 n = num(tok()), i, j; Out o; ok = out && n >= 0 && out_open(&o, out, 0);
+      char *out = tok(); S64 n = num(tok()), i, j; Out o = {0}; int opened = 0;
+      ok = out && n >= 0;
+      if (ok) { opened = out_open(&o, out, 0); if (!opened) out_close(&o); ok = opened; }
       if (!ok) sfail("cannot write", out);
       for (i = 0; ok && i < n; i++) {
         S64 np = num(tok()), tot = 0; char *pp[64]; S64 po[64], pl[64];
@@ -310,7 +337,7 @@ static void *work(void *arg) {
         if (ok) ok = chunk_out(&o, c, tot);
         f_free(c);
       }
-      if (out && !out_close(&o) && ok) { ok = 0; sfail("write failed", out); }
+      if (opened && !out_close(&o) && ok) { ok = 0; sfail("write failed", out); }
     }
     else if (op[0] == 'F') { char *a = tok(), *b = tok(); ok = a && b && step_ff(a, b); }
     else if (op[0] == 'A') { char *ops = tok(), *out = tok(), *sz = tok(), *xh = tok(); S64 n = num(tok()), i; char *srcs[64];

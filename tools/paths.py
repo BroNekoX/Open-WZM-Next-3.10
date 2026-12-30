@@ -8,7 +8,7 @@
     unpacked/   解包产物（splits / harness / 基线原版 / 别人家的包）
     reverse/    逆向成果（findings / data / crashes / tools / inbox）
     ref/        只读原始素材（libgame.so、openwzm 分析表、第三方包）
-    work/       可再生产物（只有 tmp/ 与缓存，删了能重建）
+    work/       临时产物、调研记录与备份，只有 tmp/ 可清理
     archive/    历史只读
 
 约定：路径都是相对仓库根的 POSIX 风格字符串，工具自己在 main 里 os.chdir(ROOT)。
@@ -27,11 +27,13 @@ def p(*parts):
 SRC = 'src'
 LUA = p(SRC, 'lua')
 JS_BLOCKS = p(SRC, 'js')                       # /* GENERATED:xxx */ 块的唯一源
-BODY_LUA = p(LUA, 'lab_boot.lua')              # 引导体（状态机）
+BODY_LUA = p(LUA, 'lab_boot.lua')              # 旧引导体路径，仅用于检测遗留文件
 PAGE_LUA = p(LUA, 'lab_page.lua')              # 页面主体（菜单骨架）
+GAME_VERSION = p(SRC, 'version.txt')
 PAGE_HTML = p(SRC, 'web', 'index.html')        # 启动页（进 base.apk）
 WEB = p(SRC, 'web')                            # 启动页资源（offline.js 等）
 NATIVE = p(SRC, 'native')
+NATIVE_LIBS = p(NATIVE, 'lib', 'arm64-v8a')    # 可选自建 .so（libnexter_*.so；目录可缺省）
 
 # --- 机器契约 -------------------------------------------------------------
 ABI = p('abi', '3.10-cn.json')
@@ -43,7 +45,8 @@ TMP = p(WORK, 'tmp')
 CHECK_DIR = p(TMP, 'clean_check')              # check 的 dry-run 输出与基线缓存
 CHECK_HARNESS = p(CHECK_DIR, 'harness.js')
 CHECK_MANIFEST = p(CHECK_DIR, 'manifest.json')
-BUILD = p(WORK, 'build')                       # 历史：模板线的 dNN 产物（build.py 已归档）
+RECORDS = p(WORK, 'records')                  # 保留的调研压缩包与验收证据
+OLDMAP_WATCH = p(WORK, 'oldmap_watch')
 
 # --- 解包 -----------------------------------------------------------------
 UNPACKED = 'unpacked'

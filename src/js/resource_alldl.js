@@ -33,7 +33,7 @@ if(!globalThis.labResAD){
   var AD_IDX=DIR+'shard_cache/abb52c86314bfe23h09d1370ab70f589d1682ec5';
   var AD_SHD=DIR+'shard_cache/xxh64/';
   /* skins 初始必须留 undefined：首次开始要从 AD.last.skins 恢复上次的“含皮肤”选择。 */
-  var AD={state:'',err:'',n:0,total:0,have0:0,rounds:0,cm:null,plan:null,keep:[],t0:0,last:null,lastSave:0,threads:32,packs:false,poll:null,roundTimer:null,server:null,serverErr:'',sb:null};
+  var AD={state:'',err:'',n:0,total:0,have0:0,rounds:0,cm:null,plan:null,keep:[],t0:0,last:null,lastSave:0,threads:32,packs:false,poll:null,roundTimer:null,server:null,serverErr:'',srvTried:false,sb:null};
   AD.last=readJSON(DIR+'wzm_cdni/alldl.json');
   function adSize(p){if(!c_stat)return -1;var sb=AD.sb||(AD.sb=Memory.alloc(256));try{return c_stat(Memory.allocUtf8String(p),sb)===0?sb.add(48).readS64().toNumber():-1;}catch(e){return -1;}}
   function adFree(){try{if(!c_statvfs)return -1;var b=Memory.alloc(256);if(c_statvfs(Memory.allocUtf8String(DIR),b)!==0)return -1;return b.add(8).readU64().toNumber()*b.add(32).readU64().toNumber();}catch(e){return -1;}}
@@ -144,16 +144,18 @@ if(!globalThis.labResAD){
    if(AD.cm)return AD.cm;
    if(typeof CModule!=='function')throw Error('no CModule');
    var zc=function(n){var p=Memory.alloc(n);p.writeByteArray(new Uint8Array(n));return p;};
-   var cells={ST:zc(64),TS:zc(2048),ERR:zc(256),ADS:zc(1024),SV:zc(128),SROOT:zc(512),SBASE:zc(128),TIDS:zc(256)};
+   var cells={ST:zc(64),TS:zc(2048),ERR:zc(256),ADS:zc(1024),SV:zc(128),SROOT:zc(512),SBASE:zc(128),TIDS:zc(256),CC:zc(128),STORAGE:zc(512)};
    cells.SROOT.writeUtf8String(DIR+'wzm_cdni/'+AD_HOST);
    cells.SBASE.writeUtf8String('https://'+AD_HOST);
+   cells.STORAGE.writeUtf8String(DIR);
    var g=function(n){return libc.getExportByName(n);};
    var cm=new CModule(String.raw`/*__C_INCLUDE__:alldl.c__*/`,Object.assign({},cells,{
     f_open:g('open'),f_close:g('close'),f_write:g('write'),f_lseek:g('lseek64'),f_rename:g('rename'),f_unlink:g('unlink'),
     f_malloc:g('malloc'),f_free:g('free'),f_pthread_create:g('pthread_create'),f_pthread_join:g('pthread_join'),
     c_init:B.add(0x48abcf8),c_setopt:B.add(0x48df7a4),c_perform:B.add(0x48abe0c),f_read:g('read'),f_mkdir:g('mkdir'),
     f_pthread_detach:g('pthread_detach'),n_socket:g('socket'),n_bind:g('bind'),n_listen:g('listen'),n_accept:g('accept'),
-    n_getsockname:g('getsockname'),n_recv:g('recv'),n_send:g('send'),f_gettid:g('gettid')
+    n_getsockname:g('getsockname'),n_recv:g('recv'),n_send:g('send'),f_gettid:g('gettid'),
+    f_errno:g('__errno'),f_usleep:g('usleep'),f_statvfs:g('statvfs'),f_lock:g('pthread_mutex_lock'),f_unlock:g('pthread_mutex_unlock')
    }));
    AD.cm={cm:cm,cells:cells,start:new NativeFunction(cm.ad_start,'int',['pointer','pointer','pointer','int']),srv:new NativeFunction(cm.ad_srv_start,'int',[])};
    return AD.cm;
@@ -222,6 +224,7 @@ if(!globalThis.labResAD){
      if(need&&free>=0&&free<need+1073741824){AD.state='error';AD.err='空间不足：还需 '+Math.ceil((need+1073741824-free)/1048576)+' MB';return;}
      if(!need){AD.state='done';AD.failed=0;adSave({state:'done',total:P.total,n:P.names.length,failed:0,skins:AD.skins,skipped:AD.skipped.length,t:Date.now()});log('wzm-res',{msg:'all detail already here'});adAfterDone();return;}
      mkdirs(AD_ROOT+'x');
+     scheduleServer(true);
      for(var k=0;k<256;k++){try{c_mkdir(Memory.allocUtf8String(AD_ROOT+k.toString(16).padStart(2,'0')),0x1f8);}catch(e){}}
      var C=adC(),tl=[];
      for(var q=0;q<P.names.length;q++){if(q%50000===49999)await adYield();tl.push(P.names[q]+' '+P.sizes[q]);}
@@ -241,9 +244,14 @@ if(!globalThis.labResAD){
    if(v==='skins')adStart(true,true);
   }
   function adState(){
-   var c=adCounts(),L=AD.last||{};
+   var L=AD.last||{};
    if(AD.state==='waiting'&&adReady())adStart(false);
-   if(AD.state==='running'||AD.state==='paused')return {state:AD.state,n:AD.n,total:AD.total,have:AD.have0+c.bytes,done:c.dl+c.there,failed:c.failed};
+   /* Only a live/paused download needs the 62x4 native counters. Every pump snapshots state;
+      scanning them while idle/waiting/done was pure engine-thread overhead. */
+   if(AD.state==='running'||AD.state==='paused'){
+    var c=adCounts();
+    return {state:AD.state,n:AD.n,total:AD.total,have:AD.have0+c.bytes,done:c.dl+c.there,failed:c.failed};
+   }
    if(AD.state==='done')return {state:'done',n:AD.n,total:AD.total,failed:(AD.failed||0)+(AD.skipped||0),skins:!!AD.skins};
    if(AD.state)return {state:AD.state,err:AD.err,total:AD.total||L.total||0};
    return L.state==='done'?{state:'done',n:L.n,total:L.total,failed:(L.failed||0)+(L.skipped||0),skins:!!L.skins,before:true}:{state:'',total:L.total||0};
@@ -302,12 +310,16 @@ if(!globalThis.labResAD){
   }
   /* 从泵里调 ensureServer 会装 CModule/Interceptor（会暂停其它线程），必须走定时器线程。
      同拍多个 tick 用一个 queued 标志合并。 */
-  function scheduleServer(){
+  /* The engine pump only arms this once. libc access/statvfs run on the Frida timer
+     thread, never on every pump. adStartNow explicitly re-arms it after creating AD_ROOT. */
+  function scheduleServer(force){
    if(AD.server||AD.serverErr||AD.srvQueued)return;
-   AD.srvQueued=true;
+   if(!force&&AD.srvTried)return;
+   AD.srvTried=true;AD.srvQueued=true;
    setTimeout(function(){
     AD.srvQueued=false;
-    if(AD.server||AD.serverErr||!exists(AD_ROOT))return;
+    if(AD.server||AD.serverErr)return;
+    if(!force&&!exists(AD_ROOT))return;
     try{ensureServer();}catch(e){AD.serverErr=String(e&&e.message||e).slice(0,140);log('wzm-res',{error:'server: '+AD.serverErr});}
    },0);
   }
@@ -315,9 +327,23 @@ if(!globalThis.labResAD){
    var V=adView();if(!V)return;
    if(AD.packs&&V.content&&(V.content.missing+V.content.paused)===0&&!(V.content.busy>0))AD.packs=false;
    if(AD.state==='waiting'&&adReady())adStart(false);
-   if(adReady())scheduleServer();
+   if(adReady())scheduleServer(false);
   }
-  return {tick:tick,state:adState,cmd:adCmd};
+  /* Follow-up on the Lua content-pack state only while a task is pending: paused/error/done
+     without a round timer must let the engine pump sleep. */
+  function contentFollow(){
+   if(!AD.packs)return false;
+   if(AD.roundTimer)return true;
+   return AD.state!=='paused'&&AD.state!=='error'&&AD.state!=='done';
+  }
+  function needsPump(){
+   if(contentFollow())return true;
+   if(AD.state==='waiting')return adReady();
+   return !AD.server&&!AD.serverErr&&!AD.srvQueued&&!AD.srvTried&&adReady();
+  }
+  /* Manager keeps Lua's CDN content query alive while the content-pack follow-up needs it. */
+  function wantsContent(){return contentFollow();}
+  return {tick:tick,needsPump:needsPump,wantsContent:wantsContent,state:adState,cmd:adCmd};
   })();
  }catch(e){
   globalThis.labResADErr=String(e&&e.message||e).slice(0,180);

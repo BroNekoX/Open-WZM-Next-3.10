@@ -1,3 +1,16 @@
+-- One generation counter invalidates timer callbacks that belong to an older start.
+-- static: otherwzm 2026-12-28 defaultLua:888-898,1010-1018,1244-1250.  Their CANCEL
+-- invalidates pending menu:Wait callbacks; without it a slow Verdansk load can receive
+-- a second StartPrivateMatch after the 20 s fallback reset the button.
+state.cancel=function()
+ if state.phase=="idle" or state.started then return false end
+ if state.loadingTick then Lab.queue.push('local-play','reset-idle') end
+ state.gen=(state.gen or 0)+1
+ state.phase="idle";state.sawGame=false;state.error=nil
+ state.startedAt=nil;state.started=nil;state.button=nil
+ return true
+end
+
 local function start(menu)
  if state.phase~="idle" then return true end
  -- 访客不能走本地 start：否则进 create 分支会把 host 的 party 重建掉。
@@ -15,7 +28,7 @@ local guest=false
 if lanMembers>1 then
   -- 统一走 boot_gate 的 roster 判定（memberIndex 0 + isMyPlayer），不再用会残留的
   -- ProjectWZMLanHosting / state.hosting；VM 重建或 join 后短暂窗口也不会弄反 host。
-  guest=(lanRoomRole()=='guest')
+  guest=(lanRoomRole(true)=='guest')   -- 安全判定不能吃 lanRoomRole() 的秒级缓存
 end
  if guest then
   if rawget(_G,'__labGuestBlockN')~=lanMembers then
@@ -29,6 +42,11 @@ end
   menu:addElement(hint)
   menu:Wait(3000).onComplete=function()pcall(function() hint:RemoveFromParent() end)end
   return true
+ end
+ -- 停房后的 1 秒恢复私人大厅任务不能跨进下一局；加载早期 CONDITIONS.InGame 仍可能是 false。
+ if rawget(_G,'ProjectWZMLanRestartPartyAt') then
+  rawset(_G,'ProjectWZMLanRestartPartyAt',nil)
+  Lab.log('lan-restart','cancelled by match start')
  end
  if ProjectWZMMatchMemoryReady==false then
   if not state.memoryWarning then
@@ -44,14 +62,37 @@ end
  end
  local selection=ProjectWZMLocalCustomization
  if selection.squadSize~=2 and selection.squadSize~=3 and selection.squadSize~=4 then return false end
- state.map=selection.selectedMap
+ local picked=selection.selectedMap
+ state.pickedMap=picked
+ state.map=picked
+ state.zombie=(selection.brZombie==true and picked=='mp_mgl_escape4')
+ state.locale=nil
  state.squadSize=selection.squadSize
  state.teamSize=selection.teamSize or 6
  state.mode="br"
  for _,m in ipairs(ProjectWZMMPMaps or {})do if m.ref==state.map then state.mode=selection.mpMode or "war" end end
+ local modeOk=rawget(_G,'ProjectWZMModeOK')
+ if state.mode~='br' and type(modeOk)=='function' and not modeOk(state.map,state.mode) then
+  state.mode='war' selection.mpMode='war'
+ end
  local valid=state.mode=="br" and (state.map=="mp_mgl_escape4" or state.map=="mp_mgl_verdansk")
  for _,m in ipairs(ProjectWZMMPModes or {})do if m.ref==state.mode then valid=true end end
  if not valid then return false end
+ -- Converted maps may run under another engine ref (Nuketown -> Hardhat, locale 201). Start and native layers use the real ref.
+ if state.mode~='br' then
+  local resolve=rawget(_G,'ProjectWZMRealMap')
+  if type(resolve)=='function' then
+   local ok,r,loc=pcall(resolve,picked)
+   if ok and type(r)=='string' then state.map=r;state.locale=loc end
+  end
+  if picked=='mp_mgl_nuketown' then state.map='mp_mgl_hardhat';state.locale=201 end
+ end
+ -- 「随机」阵营：每次主机起局重抽（2=特别小组 / 1=战术核心），并发布给 sidekeep/BotAssign。
+ if selection.sideRandom then
+  math.randomseed(os.time() + math.floor((os.clock() % 1) * 1000000))
+  selection.side = (math.random(1, 2) == 1) and 1 or 2
+  rawset(_G, 'ProjectWZMHostTeam', selection.side)
+ end
  -- 难度量表按老外（defaultLua:736-738 / 877 / 905-906、gfx:1931）：BR 难度 0..4
  -- （0 RECRUIT / 1 REGULAR / 2 HARDENED / 3 VETERAN / 4 ELITE），**写给引擎的一律 min(d,3)**。
  -- Lobby 的机器人难度只认 0..3；4=ELITE 是原生导演（brd_set_diff）另加的一层，不是引擎档位。
@@ -98,14 +139,26 @@ end
  else
   state.playerCount=ff+ee+1
  end
- if state.map=="mp_mgl_verdansk" then
-  local installed=false
-  local seen={}
-  for _,pack in ipairs(n(CDNI,"54a1c71f3a918166")()) do if pack.type==4 and tostring(pack.map):find("43f09a1075a2731e",1,true)then seen[#seen+1]=tostring(pack.status)
+  if state.map=="mp_mgl_verdansk" then
+   local installed=false
+   local seen={}
+   local gate={'ready=0'}
+   for _,pack in ipairs(n(CDNI,"54a1c71f3a918166")()) do if pack.type==4 and tostring(pack.map):find("43f09a1075a2731e",1,true)then seen[#seen+1]=tostring(pack.status)
     local tot=tonumber(pack.totalSize) or 0
     local got=tonumber(pack.downloadedSize) or 0
-    if pack.status>=3 and (tot==0 or got==0 or got>=tot*0.999) then installed=true end end end
-  rawset(_G,'ProjectWZMVerdanskLog',(installed and 'ready' or 'not-ready')..' status='..table.concat(seen,','))
+    local ptype=tonumber(pack.type) or 0
+    local pstatus=tonumber(pack.status) or -1
+    local index=tonumber(pack.index) or -1
+    -- status 3/4 is not an installed pack. Only 5 means ready; accepting 3/4 let the
+    -- player into a start that the engine bounced back to the lobby.
+    -- static/runtime: otherwzm 2026-12-28 defaultLua:1005-1008 uses status==5;
+    -- 7.0.0-a1 WZM-logs (55).txt shows status==5 when tot==got.
+    if pstatus==5 then installed=true end
+    gate[#gate+1]='type='..ptype..',status='..pstatus..',tot='..tot..',got='..got..',index='..index end end
+   gate[1]=installed and 'ready=1' or 'ready=0'
+   -- verdansk-gate 的 JS 消费方（br_infil.js）把这个串解析成结构化日志；
+   -- 字段即 gate 判定用的同一组值（static: 上面的判定就是照着它们算的）。
+   rawset(_G,'ProjectWZMVerdanskLog',table.concat(gate,'|'))
   if not installed then
    rawset(_G,"ProjectWZMVerdanskStatus","status="..table.concat(seen,","))
    local hint=LUI.UIText.new()
@@ -119,7 +172,8 @@ end
   end
  end
  state.phase="hosting"
- state.startedAt=os.time();state.started=nil
+ state.gen=(state.gen or 0)+1
+ state.startedAt=os.time();state.started=nil;state.error=nil;state.sawGame=false
  -- BR 的人机走 FFA（assignBrBots），这里不再发 party_requestTeam ——
  -- 在佛丹斯科会把主机推进「请求换边」流程，表现就是卡在「正在等待主机」。
  if state.mode~="br" then
@@ -132,6 +186,52 @@ end
  state.hostT=0
  return true
 end
+-- The match may reset renderer/profile dvars and gyro config without changing the saved gfx.
+-- Drop the value-only replay cache and one-shot pump markers so the next lobby tick applies
+-- the same choices again. Called only on match exit / failed-start timeout, never per tick.
+local function clearGfxReplayMarks()
+ for _,k in ipairs({'__labGfxSigT','__labTexQueued','__labRpQueued','__labHzQueued','__labGyroQueued'}) do rawset(_G,k,nil) end
+end
+-- BR start hand-off. Kept in the match module so the generation that scheduled the
+-- 1.5 s menu wait is also the only one allowed to call StartPrivateMatch. The generic
+-- tick in boot_pump still serves multiplayer. The callback records an exception and
+-- returns to idle instead of leaving phase="loading" until some later timeout.
+local function tickBrStart()
+ if state.phase~='startPending' or state.mode~='br' then return nil end
+ if (os.time()-(state.pendingAt or 0))<1 then return 'local-play:waiting-party' end
+ rawset(_G,'ProjectWZMMatchDifficulty',state.difficulty)
+ local assign=rawget(_G,'ProjectWZMBrAssign')
+ if type(assign)=='function' then pcall(assign,state.playerCount) end
+ state.phase='loading'
+ state.botsFixed=nil
+ local flow=LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
+ local top=flow and LUI.FlowManager.GetStackTop(flow)
+ local menu=top and top.menu
+ if not menu or type(menu.Wait)~='function' then
+  state.gen=(state.gen or 0)+1
+  state.phase='idle';state.started=nil;state.startedAt=nil;state.error='no-menu';state.lastStartError='no-menu'
+  if type(Lab)=='table' and type(Lab.log)=='function' then pcall(Lab.log,'start-callback','no-menu') end
+  return 'local-play:started:false:no-menu'
+ end
+ local gen=state.gen or 0
+ menu:Wait(1500).onComplete=function()
+  if (state.gen or 0)~=gen or state.phase~='loading' or state.started then return end
+  state.started=true
+  local ok,err=pcall(MP_COMMON.StartPrivateMatch,0)
+  if not ok or err==false then
+   state.gen=(state.gen or 0)+1
+   state.phase='idle';state.started=nil;state.startedAt=nil;state.botsFixed=nil
+   state.error=tostring(err);state.lastStartError=tostring(err)
+   Lab.queue.push('local-play','started:false:br')
+   Lab.log('start-callback',tostring(err))
+  else
+   Lab.queue.push('local-play','started:true:br')
+  end
+ end
+ return 'local-play:match-start-queued'
+end
+Lab.tick.add('br-start',tickBrStart)
+
 rawset(_G,"ProjectWZMMatchTick",function()
  -- 老外 defaultLua:768-774：局内探测必须放在最前面 —— 局内根本没有 MainMenuMobile 栈顶，
  -- 放到下面那句 return 之后就永远看不到「已经进过局」，赛后复位也就永远不会发生。
@@ -140,8 +240,10 @@ rawset(_G,"ProjectWZMMatchTick",function()
  local inGame=false
  pcall(function() inGame=CONDITIONS.InGame() and true or false end)
  if inGame and state.phase~="idle" then state.sawGame=true end
- if state.sawGame and not inGame and (state.phase=="loading" or state.phase=="error") then
+ if state.sawGame and not inGame and state.phase~="idle" then
+  state.gen=(state.gen or 0)+1
   state.phase="idle";state.sawGame=false;state.button=nil;state.error=nil;state.startedAt=nil;state.started=nil
+  clearGfxReplayMarks()
   return "local-play:ready-again"
  end
  local flow=LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
@@ -166,11 +268,13 @@ rawset(_G,"ProjectWZMMatchTick",function()
    if type(ab)=="function" then pcall(ab,state.botFriendly,state.botEnemy) end
   end
  end
- -- 兜底只针对「按了开始、但一局都没进过」（起图失败/被引擎弹回大厅），20 s 后解锁按钮。
- -- 进过局的走上面的 sawGame 分支，这里绝不插手 —— 旧版是无条件 20 s，会把正在
- -- 加载的一局也重置成 idle，于是出现「点两次开两局」。
- if not state.sawGame and state.phase~="idle" and state.startedAt and (os.time()-state.startedAt)>20 then
+ -- 兜底只针对尚未交给引擎的等待（hosting→arming 正常远小于 20 s）。
+ -- StartPrivateMatch 之后的慢加载由 sawGame 判断；旧版在这里不检查 started，
+ -- 佛丹斯科加载超过 20 s 会被误复位成 idle，按钮又能点，表现为无反应后弹回。
+ if not state.sawGame and not state.started and state.phase~="idle" and state.startedAt and (os.time()-state.startedAt)>20 then
+  state.gen=(state.gen or 0)+1
   state.phase="idle" state.button=nil state.startedAt=nil state.started=nil
+  clearGfxReplayMarks()
   return "local-play:reset-idle"
  end
   if state.button~=button then
@@ -201,9 +305,8 @@ rawset(_G,"ProjectWZMMatchTick",function()
      if x>4294967296 then lanMembers=lanMembers+1 end
     end
    end)
-   local lanHost=(lanRoomRole()=='host')
-   -- 局域网页只开放多人玩法；BR 仍走原来的 local-create-match-lobby（BR 导演的 LAN 分支未验证）。
-   if state.mode=='br' then lanHost=false end
+   local lanHost=(lanRoomRole(true)=='host')   -- 安全判定 fresh
+   -- BR 主机同样沿用现有 party 起局；只有 local-create-match-lobby 会重建 party 丢访客。
    -- This dvar supplies the host's actual player limit (default 16).
    -- 局域网多人房沿用老外的 12 人上限，否则 0 人机/少人机的房只允许 1 人，访客会被挤掉。
    if lanMembers>1 and lanHost and state.mode~='br' then state.playerCount=12 end
@@ -216,14 +319,15 @@ rawset(_G,"ProjectWZMMatchTick",function()
     state.phase="start"
     local tail=':mp:0:0'
     if state.mode=='br' then
-     tail=':'..tostring(state.map)..':'..tostring(state.squadSize)..':'..tostring(state.brDifficulty or state.difficulty or 0)
+     tail=':'..tostring(state.map)..':'..tostring(state.squadSize)..':'..tostring(state.brDifficulty or state.difficulty or 0)..':'..tostring(state.playerCount or 0)
     end
     return "local-play:lan-lobby-start:"..lanMembers..tail
    end
    state.phase="start"
    -- 第 6 段 = BR 难度（0..4，4 = ELITE）：战区导演 labbrdir 只认这一段（不喂 playerCount，
   -- 它不夹范围，48 会被当成难度 48 → 永久 ELITE）。模板只读 parts[1..4]，多一段不影响。
-  return "local-create-match-lobby:"..state.map..":"..state.squadSize..":"..state.playerCount..":"..(state.thirdPerson and "1" or "0")..":"..tostring(state.brDifficulty or state.difficulty or 0)
+  local loc=state.locale and (":"..tostring(state.locale)) or ""
+  return "local-create-match-lobby:"..state.map..":"..state.squadSize..":"..state.playerCount..":"..(state.thirdPerson and "1" or "0")..":"..tostring(state.brDifficulty or state.difficulty or 0)..loc
  elseif state.phase=="start" then
   state.phase="arming"
   state.armT=0
@@ -266,7 +370,7 @@ rawset(_G,"ProjectWZMMatchTick",function()
    -- 佛丹斯科原来只写物品表、不写区域表 → 有物品定义但没有刷取区域，
    -- 地上自然空荡。参考包按地图选目录：佛丹斯科 horizontal，重生岛 resurgence_mgl。
    if state.map=='mp_mgl_escape4' then
-    setLoot('#x3add02e4fff48882f','mp/loot/br/resurgence_mgl/loot_table_zones.csv')
+    setLoot('#x3add02e4fff48882f',state.zombie and 'mp/loot/br/zxp_mgl/loot_table_zones.csv' or 'mp/loot/br/resurgence_mgl/loot_table_zones.csv')
    elseif state.map=='mp_mgl_verdansk' then
     setLoot('#x3add02e4fff48882f','mp/loot/br/horizontal/loot_table_zones.csv')
    end
@@ -274,10 +378,15 @@ rawset(_G,"ProjectWZMMatchTick",function()
    -- （'resurgence_mgl' = 队友存活时的复活倒计时 + 跳伞再部署、没有古拉格；'' = 经典古拉格）。
    -- 3.10 国服上这一项我们没有任何 runtime 证据（尤其「写空串」是否等于「不写」），
    -- 所以只在页面显式给了 lab.brResurgence（数字）时才写，默认一个字节都不动。
-   if lab.brResurgence~=nil then
-    local res=(tonumber(lab.brResurgence) or 0)~=0
-    setLoot('#x37611a2790a0bf7fe',res and ((rawget(_G,'ProjectWZMBRResurgence') or {})[state.map] or '') or '')
+   local wasZombie=lab.zombieActive==true
+   if state.zombie or wasZombie or lab.brResurgence~=nil then
+    local r=tonumber(lab.brResurgence) or 1
+    local v=state.zombie and 'zxp' or (r~=0 and ((rawget(_G,'ProjectWZMBRResurgence') or {})[state.map] or '') or '')
+    setLoot('#x37611a2790a0bf7fe',v)
+    state.subModeValue=v
    end
+   lab.zombieActive=state.zombie==true
+   if state.mode=='br' then Lab.queue.push('labzxp',state.zombie and '1' or '0') end
    local bb=rawget(_G,'ProjectWZMBrAssign')
    if type(bb)=='function' then bb(state.playerCount) end
    else
@@ -334,7 +443,7 @@ rawset(_G,"ProjectWZMMatchTick",function()
    n(Engine,"b81a5136c5503e4")("xupdatepartystate",0)
    n(Lobby,"5f9b0f2b5d6708c")(true)
   -- 真正起图放到 __labPump（桥接上下文），见 startPending。
-  return "local-play:rules-applied"
+  return "local-play:rules-applied:"..Lab.loadingRecipe(state)
  end
  -- 自绘房间页的「开始游戏」：走同一条已验证 start(menu) 状态机。调用后页面立刻出栈，
  -- 下一拍 ProjectWZMMatchTick 看到 MainMenuMobile 才继续 hosting→create→…。
@@ -369,7 +478,11 @@ do
    if type(ready)=='function' then local o,e=pcall(ready) if not o then error(e) end end
    local ex=consoleEx('b81a5136c5503e4')
    if type(ex)~='function' then error('no engine console') end
+   local setDvar=Lab.fn(rawget(_G,'Dvar'),'2414681ecab880f')
+   if type(setDvar)~='function' then error('missing dvar binding 2414681ecab880f') end
    ex('xstartprivateparty',0)
+   -- RC64 notes：STOP HOSTING 会把大厅上限留成私人厅默认值；每次重开主机显式恢复局域网 16 人容量。
+   setDvar('#x3818c699a5caaee4f',16)
    ex('xstartlobby',0)
   end)
   rawset(_G,"ProjectWZMLanHosting",ok and true or false)
@@ -412,8 +525,27 @@ end
 --   __labPump 由桥调用，只把待办（画质/陀螺仪/配装/日志）交给 JS。
 --   两者都不再经过 loadstring：主体只解析过一次。
 -- ===========================================================================
-local function labTick()
- local ok,err=pcall(function()
+local function openFence(manager, name)
+ pcall(function() FenceGroups[name]=nil end)
+ for _,mi in ipairs(manager.menuInfoStack or {}) do
+  if mi.name==name and mi.fenceGroup and not rawget(mi.fenceGroup,'__labPass') then
+   local g=mi.fenceGroup
+   rawset(g,'Frame',function(self) self._state=LUI.FenceGroup.STATE.pass end)
+   rawset(g,'Passes',function() return true end)
+   -- Same post-match online-services wait popup recovery as otherwzm 202612251347 defaultLua.
+   for _,f in ipairs(g._fences or {}) do
+    if type(f)=='table' and f._openedWaitPopup then
+     LUI.FlowManager.RequestLeaveMenuByName(f._openedWaitPopup)
+     f._openedWaitPopup=nil
+    end
+   end
+   g._activeFenceIndex=nil
+   rawset(g,'__labPass',true)
+   rawset(_G,'__labFenceRepairs',(rawget(_G,'__labFenceRepairs') or 0)+1)
+  end
+ end
+end
+local function labTickBody()
   local manager=LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
   local top=LUI.FlowManager.GetStackTop(manager)
   pcall(Lab.lanRoomTick,top)   -- [lan-room] 自动打开/刷新自绘房间页（boot_gate 的监督器）
@@ -428,19 +560,7 @@ local function labTick()
   -- 菜单重新压栈时引擎会新建一个 fenced 菜单项。fence 不打穿，top.menu 永远是 nil，
   -- 表现就是「回到大厅是空场景」。4.1b 靠每次 LoadFile('MainMenuMobile') 触发 prepare()
   -- 兜住这个；4.2 不再重载菜单，改由 tick 直接打穿 fence（更便宜，也不重建菜单）。
-  local function openFence(name)
-   pcall(function() FenceGroups[name]=nil end)
-   for _,mi in ipairs(manager.menuInfoStack or {}) do
-    if mi.name==name and mi.fenceGroup and not rawget(mi.fenceGroup,'__labPass') then
-     local g=mi.fenceGroup
-     rawset(g,'Frame',function(self) self._state=LUI.FenceGroup.STATE.pass end)
-     rawset(g,'Passes',function() return true end)
-     rawset(g,'__labPass',true)
-     rawset(_G,'__labFenceRepairs',(rawget(_G,'__labFenceRepairs') or 0)+1)
-    end
-   end
-  end
-  if top and top.name and top.menu==nil then openFence(top.name) end
+  if top and top.name and top.menu==nil then openFence(manager,top.name) end
 
   -- 4.4: 卡转圈自愈。只处理等待类弹窗，真正的错误弹窗原样留给玩家。
   do
@@ -481,7 +601,7 @@ local function labTick()
     local name=(top and top.name) or 'MainMenuMobile'
     if n==8 or n==18 or n==40 then
      rawset(_G,'__labAutoLobby',(rawget(_G,'__labAutoLobby') or 0)+1)
-     pcall(openFence,name)
+     pcall(openFence,manager,name)
      pcall(LUI.FlowManager.RequestAddMenu,'MainMenuMobile',false,false,0)
     elseif n>40 then
      rawset(_G,'__labEmptyTicks',0)
@@ -492,7 +612,7 @@ local function labTick()
   end
   local en=lab.ensureLobby
   if type(en)=='function' then
-   local okL,st=pcall(en)
+   local okL,st=pcall(en,top)
    rawset(_G,'__labLobbyState',okL and st or ('lobby-error:'..tostring(st)))
   end
   -- 开局阶段推进（都在 tick 内，tick 由桥接的 pump 驱动）
@@ -503,7 +623,14 @@ local function labTick()
     if ms.hostT>=2 then ms.phase='create' end
    elseif ms.phase=='arming' then
     ms.armT=(ms.armT or 0)+1
-    if ms.armT>=3 then ms.phase='startPending' ms.pendingAt=os.time() end
+    if ms.armT>=3 then
+     ms.phase='startPending' ms.pendingAt=os.time()
+     -- Upstream re-applies the BR sub-mode right before StartPrivateMatch; first writes can be cleared by lobby setup.
+     if ms.mode=='br' then
+      if type(ms.subModeValue)=='string' then pcall(function() native(Dvar,'e3cb005036e0c0f')('#x37611a2790a0bf7fe',ms.subModeValue) end) end
+      Lab.queue.push('labzxp',ms.zombie and '1' or '0')
+     end
+    end
    end
   end
   -- 画质 dvar：渲染器初始化会盖掉第一遍，这里在 UI 起来之后补写一次。
@@ -527,15 +654,15 @@ local function labTick()
   -- 注意：ProjectWZMMatchTick 不在 UI 定时器里调（见 __labPump）。
   -- 4.1b 是在桥接（lua_pcall 返回）上下文里调的；换成 root:Wait 回调后，
   -- 引擎的大厅状态机不会再切到「即将开始比赛」，点开始游戏等于没反应。
-  local ready=DataSources.frontEnd.frontend3D.isSceneRenderable:GetValue(0)
   -- 3D 场景只在菜单真正回到前台时建一次；重复建会把渲染对象挂在已释放节点上
-  if top and top.menu and top.onTop and not top.opening and ready and top.name=='MainMenuMobile' then
+  if top and top.menu and top.onTop and not top.opening and top.name=='MainMenuMobile' and
+     DataSources.frontEnd.frontend3D.isSceneRenderable:GetValue(0) then
    if lab.lastVisibleMenu~=top.menu then
     pcall(MainMenuMobileUtils.Set3DScene,top.menu,0)
     pcall(MainMenuMobileUtils.DisplayMainOperators,top.menu,0)
     lab.lastVisibleMenu=top.menu
-   end
-   if lab.pendingPreviewRefresh then
+    lab.pendingPreviewRefresh=false
+   elseif lab.pendingPreviewRefresh then
     -- 换人物/皮肤后引擎只写了档案，3D 预览还挂着旧模型：这里补一次重建。
     pcall(MainMenuMobileUtils.DisplayMainOperators,top.menu,0)
     lab.pendingPreviewRefresh=false
@@ -554,6 +681,7 @@ local function labTick()
    local ex=Lab.fn(rawget(_G,'Engine'),'b81a5136c5503e4')
    if type(ex)=='function' then
     local okR=pcall(ex,'xstartprivateparty',0)
+    if okR then pcall(n,Dvar,'2414681ecab880f','#x3818c699a5caaee4f',16) end
     Lab.log('lan-restart','fired|ok='..tostring(okR))
    end
   end
@@ -569,7 +697,9 @@ local function labTick()
   -- 只认有名字的菜单（暂停/配装/结算）。局内 HUD 自己也可能在栈上但没有 name，
   -- 旧判定用 top.menu 会把它当成「有菜单压着」，重建计数永远到不了 5（老外用 topName）。
   if type(hudTick)=='function' then pcall(hudTick,(top and top.name) and true or false) end
- end)
+end
+local function labTick()
+ local ok,err=pcall(labTickBody)
  if not ok then rawset(_G,'__labTickError',tostring(err)) end
 end
 rawset(_G,'__labTick',labTick)

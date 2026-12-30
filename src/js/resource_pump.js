@@ -2,7 +2,7 @@
        读 Lua 的状态 JSON（boot_page 的 wzm-resource tick），把桥上的命令写回
        _G.ProjectWZMResCmd，再把合并后的状态交给原生 wzm 桥。泵在引擎线程上，
        WebView 线程只跑原生的 C 桥；这里绝不直接碰 JNI。 */
-    if(globalThis.labRes){
+    if(globalThis.labRes&&!globalThis.labRes.idle()){
      try{
       var labResJson=null;
       if(globalThis.labBooted){

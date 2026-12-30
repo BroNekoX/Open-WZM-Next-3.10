@@ -39,7 +39,10 @@
            用本项目私有码 900/901（gfx 白名单 [-1,1000]，与任何 Android keycode 都不冲突）；
            None = -1 = 不绑定。gfx 只收数值，所以页面写 keycode，键名由本表反查。 */
         var KEY=[[900,'Mouse1'],[901,'Mouse2'],[51,'W'],[29,'A'],[47,'S'],[32,'D'],[62,'Space'],
-                 [113,'Ctrl'],[59,'Shift'],[34,'F'],[35,'G'],[50,'V'],[61,'Tab'],[-1,'None']];
+                 [113,'Ctrl'],[59,'Shift'],[34,'F'],[35,'G'],[50,'V'],[61,'Tab'],
+                 [19,'Up'],[20,'Down'],[21,'Left'],[22,'Right'],[31,'C'],[46,'R'],[33,'E'],[8,'1'],[9,'2'],
+                 [45,'Q'],[111,'Escape'],[41,'M'],[48,'T'],[30,'B'],[54,'Z'],[52,'X'],[57,'Alt'],
+                 [902,'Mouse3'],[903,'Mouse4'],[904,'Mouse5'],[905,'WheelUp'],[906,'WheelDown'],[-1,'None'],[1000,'Default']];
         var KEYN={},KEYC={},KI;
         for(KI=0;KI<KEY.length;KI++){ KEYN[KEY[KI][0]]=KEY[KI][1]; KEYC[canon(KEY[KI][1])]=KEY[KI][0]; }
         /* keycode -> 显示名；未登记的码（含 -1）返回 null，由调用方决定显示什么。 */
@@ -67,8 +70,8 @@
       /* 上游 kbm.c 原文（未改一个字）。本机没有 arm64 工具链，离线只能保证「原文内嵌 + 失败要说清原因」，
          不能保证它编译通过；CModule 编译失败时 install 返回 cmodule-failed:<原因>，默认路径不依赖它。 */
       var KBM_C="/*__C_INCLUDE__:kbm.c__*/";
-      var S={state:'off',why:'off',mem:null,cm:null,hooks:[],timer:0,held:new Set(),wheelUp:0,wheelDn:0,until:{},
-        msx:0,msy:0,used:false,menuOpen:false,aimOn:false,aimWas:false,active:false,lastActive:false,errs:0,
+      var S={state:'off',why:'off',mem:null,cm:null,hooks:[],timer:0,held:new Set(),blocked:{},wheelUp:0,wheelDn:0,until:{},
+        msx:0,msy:0,used:false,focused:false,menuOpen:false,aimOn:false,aimWas:false,active:false,lastActive:false,errs:0,
         binds:null,bindsGen:-1,txtGen:-1,gen:1,n:0,abs:null,kdev:-1,mdev:-1,
        cfg:{keyboard_mouse:0,mouse_sensitivity:1,mouse_sensitivity_y:1,mouse_ads_scale:0.6,invert_y:0,aim_toggle:0,kbm_prompts:0},
        keybinds:null};
@@ -167,18 +170,74 @@
       }
       /* Android 在窗口失焦或设备拔出时不一定补 keyup。保留 held 会让 W 永久前进、
          Alt(free_mouse) 永久跳过 active（之后键鼠完全没反应）。所有这类边界都清输入态。 */
-      function clearHeld(){
+      /* otherwzm 202612280205 [padstuck]: a press taken by a menu or started before focus was
+         lost must not become a gameplay press when the condition changes. Android repeats a
+         held key without another onKeyDown, so remember those names until key-up or a fresh
+         repeatCount=0 press. C keeps the synthetic controller; clearing memory in push()
+         releases every button, stick and trigger at the next poll. */
+      function clearHeld(blockRepeats){
+       if(blockRepeats!==false)S.held.forEach(function(n){ S.blocked[n]=1; });
        S.held.clear(); S.until={}; S.wheelUp=0; S.wheelDn=0; S.abs=null;
        S.aimOn=false; S.aimWas=false; S.used=false;
       }
-      function resetInput(){ clearHeld(); S.msx=0; S.msy=0; S.kdev=-1; S.mdev=-1; }
+      function resetInput(){ clearHeld(false); S.blocked={}; S.msx=0; S.msy=0; S.kdev=-1; S.mdev=-1; }
+      /* Cursor policy is independent of S.used: hide as soon as KBM is enabled, the match is
+         running and this window owns focus. Free-mouse or a menu releases it. */
+      function cursorWanted(on,inMatch,focused,menu,free){return !!(on&&inMatch&&focused&&!menu&&!free);}
+      function acceptsInput(){
+       return num('keyboard_mouse',0)!==0&&!!globalThis.labInMatch&&S.focused&&!S.menuOpen&&!hasFree(binds());
+      }
+      /* Returns true only when this event owns a synthetic controller state. Keys seen while
+         a menu is open or the window is unfocused still reach the game unchanged. */
+      function keyInput(name,down,rep){
+       if(!down){
+        var had=S.held.has(name);
+        delete S.blocked[name];
+        if(had)press(name,false);
+        return had;
+       }
+       if(rep>0&&S.blocked[name])return false;
+       if(rep===0)delete S.blocked[name];
+       if(!acceptsInput()){ S.blocked[name]=1; return false; }
+       press(name,true);
+       if(!S.used)S.used=true;
+       return true;
+      }
+      /* Button state is repeated on every mouse move; a button held across a menu/focus boundary
+         stays blocked until an event reports it up. */
+      function mouseButtons(state){
+       var live=acceptsInput(),owned=false;
+       for(var i=0;i<5;i++){
+        var n='mouse'+(i+1),down=(state&(1<<i))!==0;
+        if(!down){ delete S.blocked[n]; press(n,false); }
+        else if(!live){ if(!S.held.has(n))S.blocked[n]=1; }
+        else if(!S.blocked[n]){ press(n,true); owned=true; }
+       }
+       return owned;
+      }
+      /* Command edge for a UI pause/menu. Holding a key through the transition never activates
+         its gameplay binding; a new press after closing the menu can. */
+      function setMenu(open){
+       open=!!open;
+       if(S.menuOpen===open)return S.menuOpen;
+       S.menuOpen=open; clearHeld(); push();
+       return S.menuOpen;
+      }
+      function syncCursor(wantHide){
+       if(!S.mem)return;
+       var hidden=!!(KBCAP.on||KBCAP.ptr===0);
+       if(wantHide===hidden)return;
+       var env=envNow();
+       if(env)kbPointer(env,wantHide);
+      }
       /* ---------------- 与 C 侧的共享状态 ---------------- */
       function push(){
        if(!S.mem)return;
        var now=Date.now(), bs=binds(), cfg=S.cfg;
        if(S.txtGen!==S.bindsGen)texts();
-       var on=num('keyboard_mouse',0)!==0;
-       var active=!!(on&&S.used&&globalThis.labInMatch&&!S.menuOpen&&!hasFree(bs));
+       var on=num('keyboard_mouse',0)!==0, free=hasFree(bs);
+       var screen=cursorWanted(on,!!globalThis.labInMatch,S.focused,S.menuOpen,free);
+       var active=screen&&S.used;
        S.active=active;
        var st=active?padState(S.held,bs,{now:now,wheelUp:S.wheelUp,wheelDn:S.wheelDn,until:S.until})
                   :{buttons:0,lx:0,ly:0,lt:0,rt:0};
@@ -202,6 +261,9 @@
           只在该函数返回时换字符串，失败模式局限在提示文字。 */
        m.add(KMO.prompt).writeS32((active&&num('kbm_prompts',0)!==0)?1:0);
        m.add(KMO.on).writeS32(active?1:0);
+       /* Release/write the controller fields before JNI work: on focus loss the zero state
+          must be visible to the next poll even if a window call fails. */
+       syncCursor(screen);
        if(active!==S.lastActive){
         S.lastActive=active;
         if(S.n++<20)log(L,{msg:active?'keyboard+mouse playing (controller merge, 1:1 look)':'keyboard+mouse idle'});
@@ -244,6 +306,7 @@
       var target={thiz:null,handle:null};
       function keepTarget(env,thiz,h){
        if(!thiz||thiz.isNull())return;
+       S.focused=true;   /* real input reached the focused activity even if the enable happened after its focus-gain callback */
        if(target.thiz&&target.handle&&h&&
           (target.handle.equals?target.handle.equals(h):target.handle.toString()===h.toString()))return;
        var f=JI(env);
@@ -347,7 +410,19 @@
         if(kbCapAlive(env)){ KBCAP.at=now; return; }   /* 捕获真的还在；不要每秒重复 request */
        }
        if(want&&(!kbCapOn()||!kbCapSetup(env)))return;
-       if(!want&&!KBCAP.obj){ KBCAP.on=false; return; }
+       if(!want){
+        /* Release the view that actually owns capture. Recomputing findFocus() here used to lose
+           the old view after focus moved; capture then stayed held and Android kept the cursor hidden. */
+        if(!KBCAP.view){ KBCAP.on=false; return; }
+        try{
+         var rf=JI(env);
+         rf.CallVoidMethodA(env,KBCAP.view,mid(env,KBCAP.view,winM,'releasePointerCapture','()V'),np());
+         if(rf.ExceptionCheck(env)){ rf.ExceptionClear(env); return; }
+         rf.DeleteGlobalRef(env,KBCAP.view); KBCAP.view=null; KBCAP.on=false; KBCAP.at=now;
+         if(KBCAP.logN++<20)log(L,{msg:'pointer released'});
+        }catch(e){ capErr(e); }
+        return;
+       }
        if(!target.thiz)return;
        var f=JI(env);
        f.PushLocalFrame(env,16);
@@ -374,7 +449,7 @@
           if(f.ExceptionCheck(env))f.ExceptionClear(env);
          }
          f.CallVoidMethodA(env,views[0],mid(env,views[0],winM,'requestPointerCapture','()V'),np());
-        }else f.CallVoidMethodA(env,views[0],mid(env,views[0],winM,'releasePointerCapture','()V'),np());
+        }
         if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return; }
         if(want)KBCAP.ok=false;   /* 每次新请求都要重新挂 2.5 s 安全阀，首次成功不能让它永久失效 */
         var again2=want&&KBCAP.on;
@@ -446,16 +521,24 @@
        var dev=-1;
        try{ dev=f.CallIntMethodA(env,ev,mid(env,ev,MID.key,'getDeviceId','()I'),np());
         if(f.ExceptionCheck(env)){ f.ExceptionClear(env); dev=-1; } }catch(_){ dev=-1; }
-       if(dev>=0){ if(S.kdev>=0&&S.kdev!==dev)clearHeld(); S.kdev=dev; }
+       if(dev>=0){
+        if(S.kdev<0)S.kdev=dev;
+        else if(S.kdev!==dev){
+         /* A release from the previous keyboard belongs to its press, not the new device's
+            held set. A new press transfers ownership and discards only the old device's state. */
+         if(!down)return false;
+         clearHeld(false); S.kdev=dev;
+        }
+       }
        var code=f.CallIntMethodA(env,ev,mid(env,ev,MID.key,'getKeyCode','()I'),np());
        var rep=down?f.CallIntMethodA(env,ev,mid(env,ev,MID.key,'getRepeatCount','()I'),np()):0;
        if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return false; }
        var name=KC[code];
        if(!name)return false;
-       press(name,down);
-       if(!S.used&&down)S.used=true;
+       var owned=keyInput(name,down,rep);
+       if(!owned)return false;   /* 菜单/未开局及菜单内按住的重复键不转成对局操作，也不触发 C 状态写入 */
        push();
-       if(!S.active)return false;   /* 菜单/未开局：按键照旧给游戏 */
+       if(!S.active)return false;
        var bs=binds();
        for(var i=0;i<bs.length;i++)if(bs[i].indexOf(name)>=0)return true;
        return false;                 /* 没绑定的键还留给游戏 */
@@ -469,7 +552,7 @@
        var dev=-1;
        try{ dev=f.CallIntMethodA(env,ev,mid(env,ev,MID.motion,'getDeviceId','()I'),np());
         if(f.ExceptionCheck(env)){ f.ExceptionClear(env); dev=-1; } }catch(_){ dev=-1; }
-       if(dev>=0){ if(S.mdev>=0&&S.mdev!==dev)clearHeld(); S.mdev=dev; }
+       if(dev>=0){ if(S.mdev>=0&&S.mdev!==dev)clearHeld(false); S.mdev=dev; }
        var act=f.CallIntMethodA(env,ev,mid(env,ev,MID.motion,'getActionMasked','()I'),np());
        var bstate=f.CallIntMethodA(env,ev,mid(env,ev,MID.motion,'getButtonState','()I'),np());
        var ax=mid(env,ev,MID.motion,'getAxisValue','(I)F'), ar=a8();
@@ -487,10 +570,10 @@
         if(relSrc){ dx=mx; dy=my; S.abs=null; }
         else { if(S.abs){ dx=mx-S.abs[0]; dy=my-S.abs[1]; } S.abs=[mx,my]; }
        }else S.abs=null;
-       for(var i=0;i<5;i++)press('mouse'+(i+1),(bstate&(1<<i))!==0);
+       var owned=mouseButtons(bstate);
        var now=Date.now();
        if(act===8&&vs){ if(vs>0)S.wheelUp=now+120; else S.wheelDn=now+120; }
-       if(!S.used&&(bstate||dx||dy))S.used=true;
+       if(!S.used&&acceptsInput()&&(owned||dx||dy))S.used=true;
        push();
        if(!S.active){
         kbPointer(env,false);
@@ -520,6 +603,9 @@
           if(S.keybinds&&typeof S.keybinds==='object')
            for(kk in S.keybinds)if(Object.prototype.hasOwnProperty.call(S.keybinds,kk))kv[kk]=S.keybinds[kk];
          }
+         /* 1000 is the settings page's "reset this action" sentinel, not a key. Deleting the override
+            restores the full multi-key default (e.g. switch_weapon's E,1,2,WheelUp,WheelDown). */
+         if(code===1000){delete kv[a];continue;}
          nm=(code<0)?'none':keyName(code);
          if(nm)kv[a]=nm;
         }
@@ -535,6 +621,7 @@
       function install(){
        if(S.mem)return {ok:true,why:'already'};
        resetInput();
+       S.focused=true;   /* enabling from the in-game settings menu: assume focused until ga_onWindowFocusChangedNative says otherwise */
        KBCAP.off=false; KBCAP.miss=0; KBCAP.fail=0;
        if(typeof Process==='undefined'||typeof Memory==='undefined'||typeof Interceptor==='undefined')return fail('no-frida');
        var mod=Process.findModuleByName('libgame.so');
@@ -563,7 +650,7 @@
                         onLeave:function(r){ if(this.took)r.replace(1); }});
         attach(A.touch,{onEnter:function(a){ keepTarget(a[0],a[1],a[2]); this.took=onMotion(a[0],a[3],false); },
                         onLeave:function(r){ if(this.took)r.replace(1); }});
-        attach(A.focus,{onEnter:function(a){ try{ if(a[3].toInt32()===0){ clearHeld(); push(); } }catch(_){} }});
+        attach(A.focus,{onEnter:function(a){ try{ if(a[3].toInt32()===0){ S.focused=false; clearHeld(); push(); } else { S.focused=true; push(); } }catch(_){} }});
        }catch(e){
         for(i=0;i<hooks.length;i++){ try{hooks[i].detach();}catch(e2){ log(L,{detach:String(e2).slice(0,80)}); } }
         return fail('attach-failed: '+String((e&&e.message)||e).slice(0,160));
@@ -582,7 +669,7 @@
        }
        if(S.timer){ clearInterval(S.timer); S.timer=0; }
        for(var i=0;i<S.hooks.length;i++){ try{S.hooks[i].detach();}catch(e){ log(L,{detach:String(e).slice(0,80)}); } }
-       S.hooks=[]; S.mem=null; S.cm=null; S.state='off'; S.why='off'; S.active=false; S.lastActive=false;
+       S.hooks=[]; S.mem=null; S.cm=null; S.state='off'; S.why='off'; S.active=false; S.lastActive=false; S.focused=false;
         S.txtGen=-1;
        resetInput();
        log(L,{msg:'keyboard+mouse off'});
@@ -600,15 +687,16 @@
       }
       function status(){
         var m=S.mem;
-        return {state:S.state,why:S.why,armed:!!S.mem,hooks:S.hooks.length,active:S.active,used:S.used,
-                held:Array.from(S.held),cfg:S.cfg,binds:binds(),errs:S.errs,
+        return {state:S.state,why:S.why,armed:!!S.mem,hooks:S.hooks.length,active:S.active,used:S.used,focused:S.focused,
+                capture:!!KBCAP.on,pointerType:KBCAP.ptr,
+                held:Array.from(S.held),blocked:Object.keys(S.blocked),cfg:S.cfg,binds:binds(),errs:S.errs,
                 nMerge:m?m.add(KMO.n_merge).readS32():0,nStat:m?m.add(KMO.n_stat).readS32():0,
                 nType:m?m.add(KMO.n_type).readS32():0,gameType:m?m.add(KMO.last_type).readS32():0};
       }
-        return {boot:boot,install:install,stop:stop,status:status,applySettings:applySettings,
+        return {boot:boot,install:install,stop:stop,status:status,applySettings:applySettings,setMenu:setMenu,
                 ACT:ACT,canon:canon,show:show,prompt:prompt,KC:KC,KEY:KEY,keyName:keyName,keyCode:keyCode,
-                parseBinds:parseBinds,binds:binds,
+                parseBinds:parseBinds,binds:binds,acceptsInput:acceptsInput,keyInput:keyInput,mouseButtons:mouseButtons,
                  texts:texts,
-                padState:padState,look:look,press:press,push:push,A:A,KMO:KMO,clearHeld:clearHeld};
+                padState:padState,look:look,press:press,push:push,A:A,KMO:KMO,clearHeld:clearHeld,cursorWanted:cursorWanted};
      })();
     }

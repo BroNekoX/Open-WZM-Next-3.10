@@ -55,6 +55,11 @@ static void push(const char *d) {
   memcpy(qbuf + i * SLOT, d, n + 1); q_len(i) = n; q_head++;
   g_mutex_unlock(&lock);
 }
+/* replace 已装、orig_* 还没发布的微秒窗口里，宁可让这一拍稍等，也不能跳 0。 */
+static void *wait_orig(void * volatile *slot) {
+  for (int i = 0; i < 200000 && !*slot; i++) { }
+  return *slot;
+}
 /* answer = JsBridge.callJavascriptFunction(callback, value); the callback string is the page's own jstring */
 static void answer(void *env, void *thiz, void *jc, int which) {
   void **t = tab(env);
@@ -67,21 +72,33 @@ static void answer(void *env, void *thiz, void *jc, int which) {
     if (((ExCheck)t[228])(env) || !m) { ((ExClear)t[17])(env); fail(); return; }
     mid = m;
   }
+  /* 锁内只拷贝字符串，锁外做 JNI：页面 JS 在 CallVA 里同步执行时不能冻结泵线程。 */
+  char *tmp = 0;
   g_mutex_lock(&lock);
   const char *s = (const char *)(which == 1 ? page_s : which == 2 ? state_s : 0);
-  void *v = ((NewUTF)t[167])(env, s ? s : "null");
-  if (v && which == 1 && s) page_served = 1;
-  if (!v) n_fail++;
+  if (s) {
+    int n = (int)strlen(s);
+    tmp = (char *)g_malloc(n + 1);
+    memcpy(tmp, s, n + 1);
+    if (which == 1) page_served = 1;
+  }
   g_mutex_unlock(&lock);
-  if (!v) { ((ExClear)t[17])(env); return; }
+  void *v = ((NewUTF)t[167])(env, tmp ? tmp : "null");
+  if (tmp) g_free(tmp);
+  if (!v) { g_mutex_lock(&lock); n_fail++; g_mutex_unlock(&lock); ((ExClear)t[17])(env); return; }
   const void *args[2] = { jc, v };
   ((CallVA)t[63])(env, thiz, mid, args);
   if (((ExCheck)t[228])(env)) { ((ExClear)t[17])(env); fail(); }
   ((DelRef)t[23])(env, v);
 }
 void query(void *env, void *thiz, void *jt, void *jf, void *jc) {
-  if (!is(env, jt, "wzm")) { ((Q)orig_query)(env, thiz, jt, jf, jc); return; }
-  g_mutex_lock(&lock); n_query++; g_mutex_unlock(&lock);
+  if (!is(env, jt, "wzm")) {
+    void *o = wait_orig((void * volatile *)&orig_query);
+    if (!o) { fail(); return; }
+    ((Q)o)(env, thiz, jt, jf, jc);
+    return;
+  }
+  g_mutex_lock(&lock); n_query++; closed = 0; g_mutex_unlock(&lock);
   int which = is(env, jf, "page") ? 1 : is(env, jf, "state") ? 2 : 0;
   answer(env, thiz, jc, which);
 }
@@ -93,7 +110,9 @@ void post(void *env, void *thiz, void *jm, void *jd) {
     return;
   }
   if (is(env, jm, "closeWebView")) { g_mutex_lock(&lock); closed = 1; g_mutex_unlock(&lock); }
-  ((P)orig_post)(env, thiz, jm, jd);
+  void *o = wait_orig((void * volatile *)&orig_post);
+  if (!o) { fail(); return; }
+  ((P)o)(env, thiz, jm, jd);
 }
 /* JS side (Frida's own thread): set the page / state answers, take the posted messages */
 void wzm_set(int which, const char *s) {
@@ -117,7 +136,8 @@ int wzm_pop(char *out, int cap) {
 }
 int wzm_stat(int k) {
   g_mutex_lock(&lock);
-  int r = k == 0 ? n_query : k == 1 ? n_post : k == 2 ? q_drop : k == 3 ? closed : k == 4 ? page_served : k == 5 ? n_fail : 0;
+  int r = k == 0 ? n_query : k == 1 ? n_post : k == 2 ? q_drop : k == 3 ? closed : k == 4 ? page_served : k == 5 ? n_fail :
+          k == 6 ? ((closed || !n_query) && q_tail == q_head) : 0;
   g_mutex_unlock(&lock);
   return r;
 }

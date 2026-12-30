@@ -16,11 +16,15 @@ if(!globalThis.labGpuBatchArmed){
   var DEV_PROBE_MS=30000;
   /* 上游 GB.stats() 的统计间隔（120 s，runtime：上游设备实测口径）。 */
   var STATS_MS=120000;
-  /* M[] 下标：与 C 里 extern u32 M[64] 的用法逐项一致，编号沿用上游。 */
-  var MO={merge:0,crumbs:1,mdi:2,merged:3,draws:4,crumbsDropped:5,crumbVotes:6,
-         badModules:9,badPipelines:10,drawsKept:11,slotBusy:12,unknownCmd:13,dupBinds:14,
+  /* M[] 下标：与 C 里 extern u32 M[64] 的用法逐项一致，编号沿用上游。
+     dupCompute:15 是本项目新增（计算管线同管线重复绑定被跳过，runtime：docs/GPU-PASSES.md §8.3）。 */
+  var MO={merge:0,crumbs:1,mdi:2,merged:3,draws:4,crumbsDropped:5,crumbVotes:6,hhasMiss:45,
+         badModules:9,badPipelines:10,drawsKept:11,slotBusy:12,unknownCmd:13,dupBinds:14,dupCompute:15,
           frames:20,halfrate:22,halfSkippedDispatches:23,halfSkippedCopies:24,
-          clamp:40,clampCount:41,clamped:42,clampRejected:43,clampAllocFailures:44};
+          clamp:40,clampCount:41,clamped:42,clampRejected:43,clampAllocFailures:44,
+          fieldModules:46,fieldFolds:47,fieldRejected:48,
+          fmaModules:49,fmaFolds:50,fmaChainRejected:51,fma:52,
+          identModules:53,identFolds:54,identChainRejected:55,ident:56};
   var ST={state:'pending',err:''};
   /* CModule 的 cell 指针只有 install() 之后才有；stats()/set()/half() 在装之前也必须能回答。 */
   var M=null,R=null;
@@ -31,11 +35,15 @@ if(!globalThis.labGpuBatchArmed){
    return {merge:u(MO.merge),crumbs:u(MO.crumbs),mdi:GB.mdi||'device not seen',
     merged:u(MO.merged),draws:u(MO.draws),crumbsDropped:u(MO.crumbsDropped),crumbVotes:u(MO.crumbVotes),
     badModules:u(MO.badModules),badPipelines:u(MO.badPipelines),drawsKept:u(MO.drawsKept),dupBinds:u(MO.dupBinds),
+   dupCompute:u(MO.dupCompute),
    slotBusy:u(MO.slotBusy),frames:u(MO.frames),halfrate:u(MO.halfrate),
    halfSkippedDispatches:u(MO.halfSkippedDispatches),halfSkippedCopies:u(MO.halfSkippedCopies),
     clamp:u(MO.clamp),clampCount:u(MO.clampCount),clamped:u(MO.clamped),clampRejected:u(MO.clampRejected),
     clampAllocFailures:u(MO.clampAllocFailures),
-    unknownCmd:GB.unknown,wrapped:Object.keys(GB.asked).length,err:GB.err||GB.devErr||GB.oldmapErr||ST.err||''};
+    fieldModules:u(MO.fieldModules),fieldFolds:u(MO.fieldFolds),fieldRejected:u(MO.fieldRejected),
+    fma:u(MO.fma),fmaModules:u(MO.fmaModules),fmaFolds:u(MO.fmaFolds),fmaChainRejected:u(MO.fmaChainRejected),
+    ident:u(MO.ident),identModules:u(MO.identModules),identFolds:u(MO.identFolds),identChainRejected:u(MO.identChainRejected),
+    hhasMiss:u(MO.hhasMiss),unknownCmd:GB.unknown,wrapped:Object.keys(GB.asked).length,err:GB.err||GB.devErr||GB.oldmapErr||ST.err||''};
   }
   /* 对局内的在线 A/B（上游同名 API）：set(merge,crumbs) 开关合并与 breadcrumb 丢弃，
      half(mask) 改半速 class 掩码（mask&3，3 才会带 class 2）。 */
@@ -55,10 +63,14 @@ if(!globalThis.labGpuBatchArmed){
    try{
     if(typeof CModule!=='function'){skipped('no-cmodule');return;}
     if(typeof Interceptor==='undefined'||typeof Interceptor.attach!=='function'){skipped('no-frida');return;}
+    /* 自定义图形驱动的 loader 副本与系统 libvulkan 不是同一个模块；不混用 stock 导出 hook。 */
+    if(globalThis.__wzmGD&&globalThis.__wzmGD.mod){skipped('custom-driver');return;}
     /* 配置只读一次；读失败视为 {}。在定时器线程上读，泵的引擎线程不碰 FUSE。 */
     var CFG={};try{CFG=JSON.parse(File.readAllText(MEDIA+'labGpu.json'))||{};}catch(_){CFG={};}
     var wantMerge=String(CFG.gpu_batch||'1')!=='0';
     var wantCrumbs=String(CFG.gpu_crumbs||'1')!=='0';
+    var wantFma=String(CFG.gpu_fma??'1')!=='0';
+    var wantIdent=String(CFG.gpu_ident??'1')!=='0';
     /* class 2 默认永久关闭（Adreno 660 上整屏洋红）；只有显式 "3" 才允许。默认值永远不是 3。 */
     var hr=String(CFG.gpu_halfrate||'1'),halfMask=hr==='0'?0:(hr==='3'?3:1);
     /* 旧图已装判定：和 clean_base 的 B1 同源（ProjectWZMOldMapsFound）。gpu_batch 的 install 是
@@ -73,7 +85,7 @@ if(!globalThis.labGpuBatchArmed){
     }catch(e){GB.oldmapErr=String(e&&e.message||e).slice(0,120);}
     /* 上游 wantClamp：OLDMAPS.length>0 && String(gs.oldmap_clamp||'1')!=='0'。缺键默认开。 */
     var wantClamp=haveOld&&String(CFG.oldmap_clamp||'1')!=='0';
-    if(!wantMerge&&!wantCrumbs&&!halfMask&&!wantClamp){ST.state='off';logx({state:'off'});return;}
+    if(!wantMerge&&!wantCrumbs&&!halfMask&&!wantClamp&&!wantFma&&!wantIdent){ST.state='off';logx({state:'off'});return;}
     /* libvulkan：一次性探测，取不到就 skipped，不重试。 */
     var vk=Process.findModuleByName('libvulkan.so');
     if(!vk){try{vk=Module.load('libvulkan.so');}catch(_){vk=null;}}
@@ -122,14 +134,17 @@ if(!globalThis.labGpuBatchArmed){
     /* CModule 数据段只读：C 的全部状态都放在这些由 JS 分配的、已清零的 cell 里。 */
     var cell=function(n){var p=Memory.alloc(n);p.writeByteArray(new Uint8Array(n).buffer);return p;};
     M=cell(256);R=cell(8*NR);
-    var SL=cell(64*48),G=cell(64*16),HB=cell(8*8192),HM=cell(8*8192),
-        KM=cell(8*8192),VM=cell(4*8192),KP=cell(8*8192),VP=cell(4*8192),CC=cell(64*16);
+    var SL=cell(64*48),G=cell(64*24),HB=cell(8*8192),HM=cell(8*8192),
+        KM=cell(8*8192),VM=cell(4*8192),KP=cell(8*8192),VP=cell(4*8192),CC=cell(64*24);
     var iDI=IDX.vkCmdDrawIndexedIndirect,iDN=IDX.vkCmdDrawIndirect;
     /* C 源：结构 / M[] 下标 / 哈希 / 探测步长 / clamp 逐条沿用上游；clamp 用 libc malloc/free。
        NR（R[] 的长度）与 special 函数的下标用 NAMES 现算的值内插，和 IDX 永远一致。 */
     var CS=`/*__C_INCLUDE__:gpu_batch.c__*/`;
     /* 有专属包装的函数（special）；其余 CMDS 按下面的模板批量生成，下标就是 IDX 里的值。 */
     var special={vkCmdDrawIndexedIndirect:'w_di',vkCmdDrawIndirect:'w_dn',vkCmdBindPipeline:'w_bind',vkCmdFillBuffer:'w_fill',
+     vkCmdDraw:'w_draw',vkCmdDrawIndexed:'w_indexed',vkCmdBindDescriptorSets:'w_sets',
+     vkCmdBindVertexBuffers:'w_vertices',vkCmdBindIndexBuffer:'w_indices',vkCmdPipelineBarrier:'w_barrier',
+     vkCmdSetViewport:'w_viewport',vkCmdSetScissor:'w_scissor',vkCmdBeginRenderPass:'w_rp_begin',vkCmdEndRenderPass:'w_rp_end',
      vkEndCommandBuffer:'w_end',vkBeginCommandBuffer:'w_begin',vkResetCommandBuffer:'w_reset',vkCreateShaderModule:'w_sm',
      vkCreateGraphicsPipelines:'w_gp',vkCreateComputePipelines:'w_cp',vkCmdDispatch:'w_disp',vkCmdDispatchIndirect:'w_dispi',
      vkCmdCopyImage:'w_cimg'};
@@ -157,10 +172,12 @@ if(!globalThis.labGpuBatchArmed){
     M.add(4*MO.crumbs).writeU32(wantCrumbs?1:0);
     M.add(4*MO.halfrate).writeU32(halfMask);
     M.add(4*MO.clamp).writeU32(wantClamp?1:0);
+    M.add(4*MO.fma).writeU32(wantFma?1:0);
+    M.add(4*MO.ident).writeU32(wantIdent?1:0);
     if(wantClamp)logx({msg:'bindless image index clamp on (converted maps installed)'});
     else if(haveOld)logx({msg:'bindless image index clamp off (labGpu.oldmap_clamp=0)'});
-    /* 半速只在开的时候挂 0x209f6f0：它给 parity 提供帧计数。 */
-    if(halfMask)Interceptor.attach(labgame.base.add(FRAME_FN),{onEnter:cm.gb_frame});
+    /* 半速只在开的时候把 gb_frame 注册进唯一的 0x209f6f0 dispatcher（frame_hook.c）；它给 parity 提供帧计数。 */
+    if(halfMask)globalThis.labFrameDispatch.add(cm.gb_frame);
     /* vkCreateDevice：先查设备是否支持 multiDrawIndirect（第 36 字节），支持才把 pEnabledFeatures 那位置 1；
        pNext 链里的 VkPhysicalDeviceFeatures2(1000059000) 也照上游处理。不支持就一次都不合并。 */
     var gpdf=vk.findExportByName('vkGetPhysicalDeviceFeatures');
@@ -195,7 +212,8 @@ if(!globalThis.labGpuBatchArmed){
     function wrapName(name,ret){
      if(ret.isNull())return ret;
      if(wantClamp&&name==='vkCreateDescriptorSetLayout'){oldmapLayoutHook(ret);return ret;}
-     if(!wantMerge&&name!=='vkCmdFillBuffer'&&!(halfMask&&AMORT.indexOf(name)>=0)&&!(wantClamp&&name==='vkCreateShaderModule'))return ret;
+     if(!wantMerge&&name!=='vkCmdFillBuffer'&&!(halfMask&&AMORT.indexOf(name)>=0)&&
+        !((wantClamp||wantFma||wantIdent)&&name==='vkCreateShaderModule'))return ret;
      if(name==='vkCreateDevice'){
       if(!GB.realCreateDevice)GB.realCreateDevice=new NativeFunction(ret,'int',['pointer','pointer','pointer','pointer']);
       return GB.devCb;

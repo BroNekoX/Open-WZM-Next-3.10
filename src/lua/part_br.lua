@@ -172,7 +172,7 @@ local function buildBrInto(parent, lab, done, y0)
       return true
     end)
     parent:addElement(e)
-    return { btn = e, fill = fill, text = t }
+    return { btn = e, fill = fill, text = t, on = false }
   end
 
   local refreshers = {}
@@ -188,8 +188,11 @@ local function buildBrInto(parent, lab, done, y0)
       local cur = getv()
       for i = 1, n do
         local on = (opts[i].val == cur)
-        cells[i].fill:SetRGBFromInt(on and C_ON or C_OFF)
-        cells[i].text:SetRGBFromInt(on and C_TXT_ON or C_TXT)
+        if cells[i].on ~= on then
+          cells[i].on = on
+          cells[i].fill:SetRGBFromInt(on and C_ON or C_OFF)
+          cells[i].text:SetRGBFromInt(on and C_TXT_ON or C_TXT)
+        end
       end
     end
     for i = 1, n do
@@ -211,7 +214,13 @@ local function buildBrInto(parent, lab, done, y0)
   local function stepRow(key, x, y, label, getv, setv, rangefn)
     mkLabel(parent, label, x, y + 20, LBL_W, 36, 19, C_DIM, LUI.Alignment.Left)
     local num = mkLabel(parent, '', x + BTN_X + 160, y + 16, 240, 44, 26, C_TXT, LUI.Alignment.Center)
-    local function repaint() num:setText(tostring(getv())) end
+    local lastV, drawn = nil, false
+    local function repaint()
+      local v = getv()
+      if drawn and v == lastV then return end
+      drawn, lastV = true, v
+      num:setText(tostring(v))
+    end
     btn(key .. '_minus', '-', x + BTN_X, y, 150, ROW_H, function()
       local lo = rangefn()
       setv(math.max(lo, getv() - 1))
@@ -295,12 +304,16 @@ local function buildBrInto(parent, lab, done, y0)
   mkTile(parent, 135, Y0 - 4, 2, 5 * STEP + 8, C_OFF, 0.45)
 
   -- ---- 外部刷新入口（页面切回来 / 别的子页改了人数时调一次） ----
+  local sumA, sumE, sumMap, sumCap
   local function refresh()
     for i = 1, #refreshers do refreshers[i]() end
     local cap = capNow()
     local m = mapInfo(lab.brMap)
-    sumLbl:setText('本图 ' .. (m and m.cn or '?') .. '：合计 ' .. (lab.brBotsAlly + lab.brBotsEnemy) ..
-      ' 人机（上限 ' .. cap .. '），子模式串 ' .. (m and m.sub or '?'))
+    if sumA ~= lab.brBotsAlly or sumE ~= lab.brBotsEnemy or sumMap ~= lab.brMap or sumCap ~= cap then
+      sumA, sumE, sumMap, sumCap = lab.brBotsAlly, lab.brBotsEnemy, lab.brMap, cap
+      sumLbl:setText('本图 ' .. (m and m.cn or '?') .. '：合计 ' .. (lab.brBotsAlly + lab.brBotsEnemy) ..
+        ' 人机（上限 ' .. cap .. '），子模式串 ' .. (m and m.sub or '?'))
+    end
   end
   refresh()
   return refresh

@@ -1,18 +1,22 @@
 -- ==== lab hook：直接把事件挂到 CP(StoreButton) 上，不劫持全局菜单请求 ====
 -- 下面四个是每拍都要用的纯函数：原来定义在 labHookTick 里，每个 tick 重建一次闭包
 -- （findById 每调用一次还要再建一个递归闭包，大厅一拍 3 次）。挪到 chunk 级，泵里不再分配。
+-- 共享 pcall 目标：热路径不再为每个节点/每拍新建访问器闭包。
+local pcArg={first=function(e) return e:getFirstChild() end,next=function(e) return e:getNextSibling() end,
+ id=function(e) return e.id end,inGame=function(c) return c.InGame() and true or false end}
 local function walkById(e,d,id)
  if d>7 then return nil end
- local c=nil pcall(function() c=e:getFirstChild() end)
+ local ok,c=pcall(pcArg.first,e)
+ if not ok then c=nil end
  local n=0
  while c and n<160 do
   n=n+1
-  local cid=nil pcall(function() cid=c.id end)
-  if cid==id then return c end
+  local okid,cid=pcall(pcArg.id,c)
+  if okid and cid==id then return c end
   local r=walkById(c,d+1,id)
   if r then return r end
-  local nx=nil pcall(function() nx=c:getNextSibling() end)
-  c=nx
+  local okn,nx=pcall(pcArg.next,c)
+  if okn then c=nx else c=nil end
  end
  return nil
 end
@@ -38,27 +42,6 @@ local function openCfg()
  return ok
 end
 rawset(_G,'ProjectWZMLabOpenCfg',openCfg)
-local function defer(fn)
- if type(LUI.timer)=='function' then pcall(LUI.timer,0.01,fn) else pcall(fn) end
-end
--- 页面页签入口。PC hub 的四种卡和「地图/模式」按钮都走这里：
--- 只置 pageTab 再开页，不在这里拼任何 UI。
-local function openTab(tab)
- defer(function()
-  local l2=rawget(_G,'ProjectWZMLocalCustomization')
-  if type(l2)=='table' then l2.pageTab=tab end
-  if type(l2)~='table' or type(l2.openSelectionPage)~='function' then
-   Lab.log('opentab:no-lab')
-   return
-  end
-  local ok,res=pcall(l2.openSelectionPage)
-  res=(ok and tostring(res)) or ('ERR:'..tostring(res))
-  if res~='page-opened' then Lab.log('opentab',res) end
- end)
-end
--- PC hub 的 deps 需要运行期拿到这个函数（定义位置在 PC hub 块之后），挂到 _G 上。
-
-rawset(_G,'__labOpenPageTab',openTab)
 local function labHookTick()
  -- 一拍只取一次栈顶（core §7）：清空上一拍缓存，Lab_LobbyTick 与后面的按钮绑定共用这一次。
  -- 放在 hook 里而不是 labPump 里：boot_page 还会直接 pcall(__labHookTick)（菜单建好那一拍），
@@ -136,86 +119,8 @@ local function labHookTick()
  -- 这是「局内用连杀奖励」「退局回大厅」两处闪退共同的入口。功能没删，只是不再越界跑。
  if not (ok and top and top.name=='MainMenuMobile' and top.menu) then return end
  local menu=top.menu
- -- ==== 界面风格：PC 时用老外那套完整 hub 覆盖大厅（原生控件继续藏）====
- -- 契约见 docs/reverse/PC-HUB-CONTRACT.md：缺动作时按钮显示「未接线」，不静默吞掉。
- local pm=Lab.pageModule()
+ -- 手机大厅的选项入口继续由公共泵驱动；PC 大厅由 boot_mw2ui 单独接管。
  do local mm=rawget(_G,'__labMergeMapPacks') if mm then pcall(mm) end end
- if lab.uiStyle=='pc' and type(pm)=='table' and type(pm.buildHubPC)=='function' then
-  if not menu.__labPcHub then
-   -- 只有「这张菜单第一次见到 hub」才走这里：两棵子树各走一遍、四个闭包、deps 表都只建一次。
-   -- 旧版把这些放在每拍路径上，等于每 600 ms 重走一遍 tabNavigator/SettingsButton。
-   local L2=menu.MobileMainHubLayout
-   local P2=L2 and L2.MobilePlayPanel
-   local playBtn=P2 and P2.MobilePlayButton
-   local nav=findById(menu,'tabNavigator')
-   local function press(w)
-    if not w then return false end
-    return (pcall(function() w:processEvent({name='button_action',controller=0,target=w}) end))
-   end
-   -- 页面页签只有 map/basic/adv/br/match/join/download；PC hub 的四种卡按真实落点映射：
-   -- 地图→地图页；模式/人机→基本页；规则→高级页。
-   local TAB_OF={map='map',mode='basic',bots='basic',rules='adv'}
-   -- openTab 已是 chunk 级 local（本文件开头），这里仍经 _G 取：deps 在运行期才回调它。
-   local function openPageTab(tab)
-    local f=rawget(_G,'__labOpenPageTab')
-    if type(f)=='function' then f(tab) end
-   end
-   local function openKind(kind)
-    openPageTab(TAB_OF[kind] or 'basic')
-   end
-   local deps={
-    lab=lab,
-    press=press,
-    android=true,
-    openTab=openKind,
-    openSection=function() openPageTab('basic') end,
-    openCfg=openCfg,
-    settings=findById(menu,'SettingsButton'),
-    gear=(nav and findById(nav,'tab3')) or nil,
-    openLan=function() openPageTab('join') end,
-    start=function()
-     if not playBtn then return nil end
-     press(playBtn)
-     local ms=rawget(_G,'ProjectWZMMatchStart')
-     if type(ms)=='table' and ms.phase and ms.phase~='idle' then return 'started' end
-     return 'opened'
-    end,
-    -- 取消：只在我们自己的开局状态机还没把地图交出去（started~=true）时成立。
-    cancelStart=function()
-     local ms=rawget(_G,'ProjectWZMMatchStart')
-     if type(ms)~='table' then return false end
-     if ms.started then return false end
-     if ms.phase=='idle' or ms.phase==nil then return false end
-     ms.phase='idle' ms.started=nil ms.pendingAt=nil ms.hostT=nil ms.armT=nil
-     return true
-    end,
-    startPhase=function() return rawget(_G,'ProjectWZMMatchStart') end,
-    -- PH.side 的 0=特别小组/1=战术核心 只给 PC 大厅显示用；存档/起图唯一真源是
-    -- lab.side 的 2=特别小组/1=战术核心。旧版 deps 读写 lab.teamSide 这个死字段，
-    -- PC 大厅怎么点都不会影响起图，这次接到 lab.side + team_side 存档上。
-    side=function() return (tonumber(lab.side)==1) and 1 or 0 end,
-    sideSet=function(s)
-     local want=(tonumber(s)==1) and 1 or 2
-     if lab.side~=want then
-      lab.side=want
-      rawset(_G,'ProjectWZMHostTeam',want)
-      if type(lab.rendererOptions)=='table' then lab.rendererOptions.team_side=want end
-      lab.pendingSettings=true
-     end
-    end,
-    section=function() return lab.section end,
-    name=function() return Lab.cleanName(rawget(_G,'ProjectWZMLabPlayerName') or '') end,
-   }
-   local okHub,hub=pcall(pm.buildHubPC,menu,deps)
-   if okHub and hub then menu.__labPcHub=hub
-   else Lab.log('pchub',hub) end
-  end
-  if menu.__labPcHub and type(pm.pcHubTick)=='function' then pcall(pm.pcHubTick,menu) end
- elseif menu.__labPcHub then
-  -- 切回手机风格：把原生控件的 alpha/输入还原，再丢掉 hub 引用。
-  if type(pm)=='table' and type(pm.pcUnhub)=='function' then pcall(pm.pcUnhub,menu) end
-  menu.__labPcHub=nil
- end
  if rawget(_G,'__labSbMenu')~=menu then
   rawset(_G,'__labSbMenu',menu)
   rawset(_G,'__labSbBound',nil)
@@ -225,8 +130,10 @@ local function labHookTick()
   rawset(_G,'__labGfxSigT',nil)         -- 下一次大厅 tick 重新应用画质/平滑
   rawset(_G,'__labDshaTicks',0)
  end
- -- 已绑定且菜单没换：除了每 20 拍（约 8 秒）补一次文案，不再遍历菜单树。
- -- 旧版每拍都从大厅根节点递归找 StoreButton，200 多个子节点 × 7 层，是泵里最贵的一段。
+ -- The mounted PC root owns its system buttons. Scanning the hidden phone tree can
+ -- match a different StoreButton underneath it and rewrite that label every tick.
+ local desktop=rawget(_G,'__labMw22Ui')
+ if desktop and desktop.state=='active' and desktop.menu==menu and desktop.root then return end
  local tick=(rawget(_G,'__labSbTick') or 0)+1
  rawset(_G,'__labSbTick',tick)
  local bound=rawget(_G,'__labSbBound')
@@ -234,13 +141,12 @@ local function labHookTick()
   -- 引擎自己会把这个按钮的文字改回去（看到的是个计数），所以每拍用缓存引用再写一次；
   -- 不重新走树（那才是贵的部分），菜单一换就把缓存丢掉。
   local l=rawget(_G,'__labSbLabel')
-  if l then pcall(function() l:setText('选项') end) end
+  if l then pcall(l.setText,l,'选项') end
   if (tick%20)~=0 then return end
   -- 每 20 拍（约 12 s）复查一次绑定还在不在：一次 getParent 就够。
   -- 旧版这里把 200+ 节点的整棵树重走一遍（约 600 次 pcall），只为发现「按钮被引擎重建了」。
-  local alive=false
-  pcall(function() alive=bound:getParent()~=nil end)
-  if alive then return end
+  local okp,par=pcall(bound.getParent,bound)
+  if okp and par~=nil then return end
   rawset(_G,'__labSbBound',nil)
   rawset(_G,'__labSbLabel',nil)
  end
@@ -251,7 +157,7 @@ local function labHookTick()
   rawset(_G,'__labSbLabel',nil)
   pcall(function()
    sb:registerEventHandler('button_action',function()
-    -- 走全局：设置入口在下面的 overlay 分支里被替换（openCfg 是旧菜单页的路径）。
+    -- 经全局注册入口打开高级选项，原生大厅重建后仍指向同一个处理函数。
     local fn=rawget(_G,'ProjectWZMLabOpenCfg')
     if type(fn)=='function' then pcall(fn) end
     return true
@@ -298,39 +204,20 @@ pcall(labHookTick)
 -- ============================================================================
 local function tickMatchStart()
  local ms0=rawget(_G,'ProjectWZMMatchStart')
- if type(ms0)=='table' and ms0.phase=='startPending' then
-  -- v4.1：写完规则/地图 dvar 后要等主机把配方发布出去再起图。立刻
-  -- StartPrivateMatch 时引擎读到的还是旧状态，佛丹斯科会报 DEV ERROR 72232 并崩溃。
+ -- BR owns a generation-checked menu callback in tickBrStart. Never start it synchronously here.
+ if type(ms0)=='table' and ms0.phase=='startPending' and ms0.mode~='br' then
   if (os.time()-(ms0.pendingAt or 0))<1 then return 'local-play:waiting-party' end
-  -- 先写本局难度，再让 BotAssign 包装读；旧顺序先用全局里的上一局档位、写错了才改。
   rawset(_G,'ProjectWZMMatchDifficulty',ms0.difficulty)
   local _plan=nil
-  if ms0.mode=='br' then
-   local _br=rawget(_G,'ProjectWZMBrAssign')
-   if type(_br)=='function' then local okp,rr=pcall(_br,ms0.playerCount) if okp then _plan=rr end end
-  else
-   local _ab=rawget(_G,'ProjectWZMBotAssign')
-   if type(_ab)=='function' then local okp,rr=pcall(_ab,ms0.botFriendly,ms0.botEnemy) if okp then _plan=rr end end
-  end
+  local assign=rawget(_G,'ProjectWZMBotAssign')
+  if type(assign)=='function' then local okp,rr=pcall(assign,ms0.botFriendly,ms0.botEnemy) if okp then _plan=rr end end
   ms0.phase='loading'
-  ms0.started=true   -- 老外 defaultLua:938：从这里开始地图要加载了，cancel() 失效
+  ms0.started=true
   ms0.botsFixed=nil
-  -- v4.1 的 BR 起图方式：放在大厅菜单计时器里延迟 1.5 s，让主机先把刚写的
-  -- 配方/地图/人数发布出去。在桥接上下文里同步 StartPrivateMatch 时，佛丹斯科
-  -- 会读到旧的大厅状态，引擎报 DEV ERROR 72232 并在错误路径里崩掉。
-  if ms0.mode=='br' then
-   local flow=LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
-   local top=flow and LUI.FlowManager.GetStackTop(flow)
-   local menu=top and top.menu
-   if menu then
-    menu:Wait(1500).onComplete=function() pcall(MP_COMMON.StartPrivateMatch,0) end
-    return 'local-play:match-start-queued'
-   end
-  end
   local ok,err=pcall(MP_COMMON.StartPrivateMatch,0)
   -- 起图失败立刻回 idle：否则 phase 停在 loading，按钮在兜底超时前不响应；
   -- 兜底超时又会把正在加载的一局重置成 idle，形成「点两次开两局」。
-  if not ok then ms0.phase='idle' ms0.startedAt=nil end
+  if not ok or err==false then ms0.phase='idle' ms0.startedAt=nil ms0.started=nil ok=false end
   return 'local-play:started:'..tostring(ok)..':'..tostring(err)..(_plan and ('/plan:'.._plan) or '')
  end
 end
@@ -383,7 +270,7 @@ local function pullOutbox()
   Lab.queue.push('verdansk-gate',s)
   return true
  end
- -- 经典地图安装：页面只置标记，泵把 'labominstall:<ref>' 交回桥（harness 的安装器认这个前缀）。
+ -- 经典地图安装/删除：页面只置标记，泵把 'labominstall:<ref>' 交回桥（remove:<ref> 表示删除）。
  if lab.pendingOldMap then
   local ref=lab.pendingOldMap lab.pendingOldMap=nil
   Lab.queue.push('labominstall',ref)
@@ -403,6 +290,7 @@ local function pullOutbox()
   if not lab.persistenceProbe and type(lab.persistence.stats)=='function' then
    local s=lab.persistence.stats()
    lab.persistenceProbe='restored='..tostring(s.restored)..';failed='..tostring(s.failed)..';mismatch='..tostring(s.mismatch)
+   if s.failure and s.failure~='' then lab.persistenceProbe=lab.persistenceProbe..';'..s.failure end
    Lab.queue.push('persistence-probe',lab.persistenceProbe)
    return true
   end
@@ -427,8 +315,8 @@ end
   local want=0
   local isFFA=rawget(_G,'ProjectWZMIsFFAMode')
   if lab.gameMode=='mp' and not (type(isFFA)=='function' and isFFA(lab.mpMode or 'war')) then
-   local inGame=false
-   pcall(function() inGame=CONDITIONS.InGame() and true or false end)
+   local okIn,inGame=pcall(pcArg.inGame,rawget(_G,'CONDITIONS'))
+   if not okIn then inGame=false end
    -- 与 otherwzm gfx:2162-2172 同义：只有真正的 guest 不发 sidekeep；
    -- 本地单人房（solo）/host 都允许，统一走 ProjectWZMLanRole 的 roster 判定。
    local side=tonumber(lab.side)
@@ -452,29 +340,17 @@ end
 end
 
 local function labPump()
- xpcall(__labHookTick, labErr)
- -- tick 也必须由桥接驱动。之前只靠 root:Wait(600) 的 beat：
- -- 引擎换场景后 primaryRoot 被替换，arm() 仍然返回成功但回调永远不来，
- -- beat 静默死掉 → 栅栏没人打穿、大厅没人绑 → 直接黑屏。
- local pc=(rawget(_G,'__labPumpCount') or 0)+1
- rawset(_G,'__labPumpCount',pc)
- if pc%2==1 then
-  local tk=rawget(_G,'__labTick')
-  if type(tk)=='function' then pcall(tk) end
- end
- -- 一拍三件事：问一遍到期事项（开局状态机 / matchTick）→ 从待办队列带回一条字符串
- -- → 最后才重试没就绪的一次性安装。if 链已经收进 core 层，顺序与格式不变。
- -- 安装点放最后：它抛错仍然从 __labPump 以 ERR: 露出（不吞），但不会再把 tick/待办饿死 ——
- -- 之前一个 pending 安装点每拍报错，ProjectWZMMatchTick 就再也跑不到，开始按钮永远灰。
- local r=Lab.tick.due()
- if r then return r end
- local m=Lab.queue.drain()
- if m then return m end
- Lab.once.runAll()
- -- 兜底：引擎定时器要是没在跑（菜单整体重建时 root 会换），这里补一次
+ __labHookTick()
+ rawset(_G,'__labPumpCount',(rawget(_G,'__labPumpCount') or 0)+1)
+ -- A stalled UI timer needs one tick, including pumps returning a message. Running it twice
+ -- advances hosting and empty-menu recovery twice during the same frame.
  local beat=rawget(_G,'__labBeatCount') or 0
- if beat==(rawget(_G,'__labLastPumpBeat') or -1) then labTick() end
+ local previous=rawget(_G,'__labLastPumpBeat')
  rawset(_G,'__labLastPumpBeat',beat)
+ if previous==nil or previous==beat then labTick() end
+ local result=Lab.tick.due() or Lab.queue.drain()
+ if result then return result end
+ Lab.once.runAll()
 end
 -- 按名字登记：chunk 在同一 VM 里重推时只换新闭包，不会重复执行。
 Lab.tick.add('match-start',tickMatchStart)

@@ -1,8 +1,9 @@
 /* labsndrep: MW2023 hit / kill confirmation audio.
  *  - PCM is embedded below (s16 48k mono, normalized) and played on a private AAudio
  *    stream; no /sdcard audio files or config are needed at runtime.
- *  - 0x250b2f0 is the only alias->voice site; replacing it with snd_alias_voice lets
- *    us drop only the HUD hit/kill layers while leaving the weapon fire layers alone.
+ *  - 0x250b2f0 is the only alias->voice site; the native snd_alias_voice also
+ *    filters guest hit layers. 0x40a4a90/0x1caa2b8/0x1cab868 use native Gum
+ *    listeners, so no JS callback runs on combat feedback paths.
  *  Evidence: reverse/findings/research/snd-deep.md 6.a/6.b, audio-ui.md 1.5.
  *  2026-12-15 real-device test: 238142/3176/78dc/d15c are local hit layers, fb143 is
  *  the kill confirmation. 3a2f93fd shares weapon_iw9_ar_acharlie300_plr_sup's
@@ -57,7 +58,7 @@
    return {p:p,n:frames};
   }
   const hit=loadPcm(HIT_B64),kill=loadPcm(KILL_B64);
-  const state={ok:false,hit:hit,kill:kill};
+  const state={ok:false,hit:hit,kill:kill,localCN:-1,localCNVm:0,aliasHits:0,restarts:0,stop:0};
   globalThis.labSndRepState=state;
   let la=null;
   try{la=Process.getModuleByName('libaaudio.so');}catch(e){}
@@ -73,8 +74,10 @@
   const A={};
   for(let i=0;i<AN.length;i++)A[AN[i]]=la.getExportByName(AN[i]);
   const P={};
-  const PN=['pthread_create','pthread_detach'];
+  const PN=['pthread_create','pthread_detach','pthread_mutex_init','pthread_mutex_lock','pthread_mutex_unlock'];
   for(let i=0;i<PN.length;i++)P[PN[i]]=lc.getExportByName(PN[i]);
+  const CLK=lc.getExportByName('clock_gettime');
+  A['AAudioStream_close']=la.getExportByName('AAudioStream_close');
   const cell=Memory.alloc(0x800);
   cell.writeByteArray(new Uint8Array(0x800).buffer);
   state.cell=cell;
@@ -92,109 +95,81 @@
    aa_builder_delete:A['AAudioStreamBuilder_delete'],
    aa_start:A['AAudioStream_requestStart'],
    aa_write:A['AAudioStream_write'],
+   aa_close:A['AAudioStream_close'],
    pth_create:P['pthread_create'],
-   pth_detach:P['pthread_detach']
+   pth_detach:P['pthread_detach'],
+   pth_mutex_init:P['pthread_mutex_init'],
+   pth_mutex_lock:P['pthread_mutex_lock'],
+   pth_mutex_unlock:P['pthread_mutex_unlock'],
+   clk_gettime:CLK
   });
   state.cm=cm;
+  const init=new NativeFunction(cm.snd_init,'int',[]);
   const setPcm=new NativeFunction(cm.snd_set_pcm,'void',['pointer','int','pointer','int']);
   const addMute=new NativeFunction(cm.snd_add_mute,'void',['uint32','uint32']);
+  const addHit=new NativeFunction(cm.snd_add_hit_alias,'void',['uint32','uint32']);
   const setOrig=new NativeFunction(cm.snd_set_orig,'void',['pointer']);
+  const setClientNum=new NativeFunction(cm.snd_set_client_num,'void',['int']);
+  const aliasCount=new NativeFunction(cm.snd_alias_hit_count,'int',[]);
+  const restartCount=new NativeFunction(cm.snd_restart_count,'int',[]);
   const start=new NativeFunction(cm.snd_start,'int',[]);
-  const playHit=new NativeFunction(cm.snd_hit,'void',[]);
-  const playKill=new NativeFunction(cm.snd_kill,'void',[]);
   nativeOn=new NativeFunction(cm.snd_set_on,'void',['int']);
+  const rcInit=init();
+  if(rcInit!==0)throw Error('mutex-init '+rcInit);
   setPcm(hit.p,hit.n,kill.p,kill.n);
   for(let i=0;i<MUTES.length;i++){
    const s=MUTES[i];
    addMute(parseInt(s.slice(8,16),16),parseInt(s.slice(0,8),16));
+   if(i<HIT_ALIASES.length)addHit(parseInt(s.slice(8,16),16),parseInt(s.slice(0,8),16));
   }
   const rc=start();
   if(rc!==0)throw Error('aaudio-start '+rc);
   nativeOn(wantOn?1:0);
-  if(typeof Interceptor==='undefined'||typeof Interceptor.replaceFast!=='function')throw Error('no-replaceFast');
+  if(typeof Interceptor==='undefined'||typeof Interceptor.replaceFast!=='function'||typeof Interceptor.attach!=='function')throw Error('no-interceptor');
   const base=Process.getModuleByName('libgame.so').base;
   const orig=Interceptor.replaceFast(base.add(0x250b2f0),cm.snd_alias_voice);
   if(!orig)throw Error('no-orig-alias-voice');
   setOrig(orig);
-  /* 基线 combat 块稍后会对 0x40a4a90 的原始首字做 readU32 签名检查。这里先 attach 会把
-     入口改成 trampoline，使 damage 钩子（无限血量/伤害/倒地保护）整块跳过（6.6.0 现场
-     combat-hook-skip）。等本轮脚本的同步安装都跑完再挂，两个钩子就能共存。 */
-  setTimeout(function(){
-   let lastHit=0,lastKill=0;
-   /* v6.7 snd_out.c 的 aa_write<0 会把 cell+0x74 stop 置 1，worker 退出；设置仍 enabled，
-      于是无声。2026-12-18 runtime：stop=1 后调用同一个 snd_start 返回 0，stop 回 0。
-      下一次确认命中/击杀前把已经退出的 worker 拉起来，不改原有判定。 */
-   function ensureLive(){
-    if(api.enabled&&state.cell.add(0x74).readS32()===1){
-     if(start()!==0)return false;
-     state.restarts=(state.restarts||0)+1;
-    }
-    return true;
-   }
-   /* runtime 2026-12-18：同一局换过 UI VM 后 localClientNum 从 3 变 1、单机是 0。
-      不能缓存它，也不能假定本机永远是 0（0 是 host 的编号）。 */
-   function localClientNum(){
+  /* localClientNum changes with the UI Lua state. Read cg only from the
+     existing lan-probe 500ms tick and hand the cached value to native hooks;
+     a labVmAt change forces an immediate reread so an old VM cannot pin CN. */
+  let cnVal=-1,cnAt=0,cnVm=-1;
+  function refreshCN(force){
+   const now=Date.now(),vm=Number(globalThis.labVmAt||0);
+   if(force||vm!==cnVm||now<cnAt||now-cnAt>=500){
     try{
      const c=base.add(0xe9b48d8).readPointer();
-     if(c.isNull())return -1;
-     return c.add(0x107a70).add(0x2c0).readS32();
-    }catch(e){return -1;}
+     cnVal=c.isNull()?-1:c.add(0x107a70).add(0x2c0).readS32();
+    }catch(e){cnVal=-1;}
+    cnVm=vm;cnAt=now;
+    state.localCN=cnVal;state.localCNVm=vm;
+    setClientNum(cnVal);
    }
-   /* LAN 客机命中：原版命中别名经 0x250b2f0 进入这个 C 替换函数；它在被静音前
-      就是“本机打中了”的可靠信号（只服务本地命中层）。同一命中的多层用 12ms
-      窗口只放一次，免得一个 hit 多播。 */
-   Interceptor.attach(cm.snd_alias_voice,{
-    onEnter:function(args){
-     try{
-      if(!api.enabled)return;
-      const al=args[0];
-      if(!al||al.isNull())return;
-      const asset=al.add(8).readPointer();
-      if(asset.compare(ptr(0x10000))<=0)return;
-      const id=asset.add(8).readU64().toString(16);
-      if(HIT_ALIASES.indexOf(id)<0)return;
-      const now=Date.now();
-      if(now-lastHit<12)return;
-      if(!ensureLive())return;
-      lastHit=now;
-      state.aliasHits=(state.aliasHits||0)+1;
-      playHit();
-     }catch(e){}
-    }
-   });
-   Interceptor.attach(base.add(0x40a4a90),{
-    onEnter:function(args){
-     try{
-      const now=Date.now();
-      if(now-lastHit<12)return;
-      const ent=args[2];
-      if(!ent||ent.isNull())return;
-      const ps=ent.add(0x168).readPointer();
-      if(ps.isNull()||ps.add(0x2c0).readS32()!==localClientNum())return;
-      if(!ensureLive())return;
-      lastHit=now;
-      playHit();
-     }catch(e){}
-    }
-   });
-   const KH=[0x1caa2b8,0x1cab868];
-   for(let i=0;i<KH.length;i++){
-    Interceptor.attach(base.add(KH[i]),{
-     onEnter:function(){
-      try{
-       const now=Date.now();
-       if(this.context.x1.toInt32()!==localClientNum())return;
-       if(now-lastKill<80)return;
-       if(!ensureLive())return;
-       lastKill=now;
-       playKill();
-      }catch(e){}
-     }
-    });
+   try{
+    state.aliasHits=aliasCount();
+    state.restarts=restartCount();
+    state.stop=state.cell.add(0x74).readS32();
+   }catch(_e){}
+   return cnVal;
+  }
+  api.refreshCN=refreshCN;
+  api.localClientNum=function(){return cnVal;};
+  /* The baseline combat block probes the original word at 0x40a4a90. Install
+     native listeners after that synchronous block so its own listener and
+     damage controls attach first; listeners leave the entry body untouched. */
+  setTimeout(function(){
+   try{
+    refreshCN(true);
+    Interceptor.attach(base.add(0x40a4a90),{onEnter:cm.snd_damage_enter});
+    Interceptor.attach(base.add(0x1caa2b8),{onEnter:cm.snd_kill2_enter});
+    Interceptor.attach(base.add(0x1cab868),{onEnter:cm.snd_kill4_enter});
+    state.triggers='native';
+    report({ok:true,hitFrames:hit.n,killFrames:kill.n,triggers:'native'});
+   }catch(e){
+    state.triggers='error';
+    report({ok:false,err:String((e&&e.message)||e).slice(0,180)});
    }
   },0);
-  state.ok=true;
-  report({ok:true,hitFrames:hit.n,killFrames:kill.n});
  }catch(e){
   try{report({ok:false,err:String((e&&e.message)||e).slice(0,180)});}catch(_e){}
  }

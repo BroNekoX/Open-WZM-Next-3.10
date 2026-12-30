@@ -172,8 +172,11 @@ local function partRulesRows(parent, x, y, w, lab, commit, perCol)
     for k = 1, #entry.opts do
       local o = entry.opts[k]
       local on = (cur == o.val)
-      o.fill:SetRGBFromInt(on and C_ON or C_OFF)
-      o.text:SetRGBFromInt(on and C_TXT_ON or C_TXT)
+      if o.on ~= on then
+        o.on = on
+        o.fill:SetRGBFromInt(on and C_ON or C_OFF)
+        o.text:SetRGBFromInt(on and C_TXT_ON or C_TXT)
+      end
     end
   end
 
@@ -201,7 +204,8 @@ local function partRulesRows(parent, x, y, w, lab, commit, perCol)
           if commit then commit() end
           repaint(entry)
         end, fs)
-      entry.opts[k] = { val = val, btn = e, fill = fill, text = txt }
+      -- partMkBtn 建好时 fill=C_OFF / text=C_TXT；未选中的项不用再写一遍。
+      entry.opts[k] = { val = val, btn = e, fill = fill, text = txt, on = false }
     end
     rows[#rows + 1] = entry
   end

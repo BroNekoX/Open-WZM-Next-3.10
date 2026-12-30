@@ -1,16 +1,19 @@
- -- 配装持久化：直接沿用 otherwzm defaultLua:320-408 的 records 模型。
- -- 每次新 UI VM 都按 records 顺序完整恢复并读回严格验值；不设 alreadyApplied、
- -- 不维护树形快照，也不做 30ms 预算补写/reapply/flush。
+ -- 配装持久化恢复到当前 UI VM。每条记录的成功或失败都必须进入统计，
+ -- mismatch 只表示写后读回不一致，异常单独归入 failed。
  local lab=ProjectWZMLocalCustomization
  if lab.persistence then return end
- local store={nodes=setmetatable({},{__mode="k"}),pending={},restoring=false,metas={},restored=0,failed=0}
+ local store={nodes=setmetatable({},{__mode="k"}),pending={},restoring=false,metas={},restored=0,failed=0,mismatch=0,failure=nil,failureText=''}
  lab.persistence=store
  local allowed={}
  for _,name in ipairs({"PrivateLoadouts","WZPrivateLoadouts","RankedLoadouts","WZRankedLoadouts","NonGame"}) do
   if CoD.StatsGroup[name]~=nil then allowed[CoD.StatsGroup[name]]=true end
  end
+ local escaped={}
+ for i=0,31 do escaped[string.char(i)]=string.format('\\u%04x',i) end
+ escaped['"']='\\"';escaped['\\']='\\\\'
+ local function quoteChar(c)return escaped[c] end
  local function quote(s)
-  return '"'..s:gsub('[%z\1-\31\\"]',function(c) return string.format('\\u%04x',string.byte(c)) end)..'"'
+  return '"'..s:gsub('[%z\1-\31\\"]',quoteChar)..'"'
  end
  local function scalar(v)
   if type(v)=="string" then return quote(v) end
@@ -18,20 +21,30 @@
   return nil
  end
  local function record(meta,value)
-  if store.restoring or not allowed[meta.group] or not scalar(value) then return end
+  if store.restoring or not allowed[meta.group] then return end
+  local encodedValue=scalar(value)
+  if not encodedValue then return end
   local path={}
-  for i,k in ipairs(meta.path) do if not scalar(k) then return end;path[i]=scalar(k) end
+  for i,k in ipairs(meta.path) do
+   local encodedKey=scalar(k)
+   if not encodedKey then return end
+   path[i]=encodedKey
+  end
   if #path==0 then return end
   if meta.group==CoD.StatsGroup.NonGame then
    local key=tostring(meta.path[1]):lower()
    if not (key:find("operator") or key:find("loadout") or key:find("customization") or key:find("weapon")) then return end
   end
-  store.pending[#store.pending+1]='{"group":'..meta.group..',"mode":'..(scalar(meta.mode) or 'null')
-    ..',"path":['..table.concat(path,',')..'],"value":'..scalar(value)..'}'
+  local encodedMode=scalar(meta.mode) or 'null'
+  store.pending[#store.pending+1]='{"group":'..meta.group..',"mode":'..encodedMode
+    ..',"path":['..table.concat(path,',')..'],"value":'..encodedValue..'}'
  end
  local track
  track=function(node,meta)
-  if type(node)~="userdata" then return end
+  -- Replay only writes the saved values back; wrapping those handles would both
+  -- retain temporary aliases and run __index on every traversed path key. Real
+  -- user edits install tracking when PLAYER_DATA.IO is used after restore.
+  if store.restoring or type(node)~="userdata" then return end
   store.nodes[node]=meta
   local mt=debug.getmetatable(node)
   if type(mt)~="table" then error("Equipment userdata has no metatable") end
@@ -64,19 +77,79 @@
   if controller==0 and allowed[group] and node then track(node,{group=group,mode=mode,path={}}) end
   return node
  end
+ local restoreStage="open"
+ local function restoreOne(op)
+  restoreStage="open"
+  local node=originalIO(0,op.group,op.mode)
+  if node==nil then return "open-nil" end
+  restoreStage="walk"
+  for _,key in ipairs(op.path) do
+   if node==nil then return "walk-nil" end
+   node=node[key]
+  end
+  if node==nil then return "node-nil" end
+  restoreStage="set"
+  local set=node.set
+  if type(set)~="function" then return "set-missing" end
+  set(node,op.value)
+  restoreStage="get"
+  local get=node.get
+  if type(get)~="function" then return "get-missing" end
+  local actual=get(node)
+  restoreStage="verify"
+  if actual~=op.value then return "readback-mismatch" end
+  return true
+ end
+ local function savePathPart(v)
+  if type(v)=="number" then
+   if v~=v then return "nan" end
+   if v==math.huge then return "inf" end
+   if v==-math.huge then return "-inf" end
+   return tostring(v)
+  end
+  if type(v)=="string" then
+   local s=v:gsub('[^%w_%-%.]','_')
+   if #s>24 then return s:sub(1,21)..'...' end
+   return s
+  end
+  return '<'..type(v)..'>'
+ end
+ local function noteFailure(op,reason)
+  store.failed=store.failed+1
+  if reason=="readback-mismatch" then store.mismatch=store.mismatch+1 end
+  if store.failure then return end
+  local source=type(op.path)=="table" and op.path or {}
+  local path={}
+  local count=math.min(#source,8)
+  for i=1,count do path[i]=savePathPart(source[i]) end
+  local group=type(op.group)=="number" and tostring(op.group) or ('<'..type(op.group)..'>')
+  local mode=op.mode==nil and 'nil' or savePathPart(op.mode)
+  store.failure={group=group,mode=mode,path=path,truncated=#source>count,reason=reason}
+ end
+ local operations=rawget(_G,"ProjectWZMSavedEquipment") or {}
  store.restoring=true
- for _,op in ipairs(rawget(_G,"ProjectWZMSavedEquipment") or {}) do
-  if allowed[op.group] then
-   local ok=pcall(function()
-    local node=PLAYER_DATA.IO(0,op.group,op.mode)
-    for _,key in ipairs(op.path) do node=node[key] end
-    node:set(op.value)
-    if node:get()~=op.value then error("Equipment restore verification failed") end
-   end)
-   if ok then store.restored=store.restored+1 else store.failed=store.failed+1 end
+ for _,op in ipairs(operations) do
+  if type(op)=="table" and allowed[op.group] then
+   local ok,outcome=pcall(restoreOne,op)
+   if ok and outcome==true then
+    store.restored=store.restored+1
+   elseif ok then
+    noteFailure(op,type(outcome)=="string" and outcome or "rejected")
+   else
+    noteFailure(op,'exception-'..restoreStage..':'..type(outcome))
+   end
   end
  end
  store.restoring=false
+ -- The bridge owns the next VM's snapshot. These nested tables only serve this replay.
+ rawset(_G,"ProjectWZMSavedEquipment",nil)
+ if store.failed>0 and store.failure then
+  local f=store.failure
+  local path=table.concat(f.path,'/')
+  if f.truncated then path=path..'/...' end
+  store.failureText='group='..f.group..';mode='..f.mode..';path='..(path~='' and path or '<empty>')..';reason='..f.reason
+  Lab.log('equip-restore-failed',store.failureText)
+ end
  -- Prime the userdata metatable even when the saved profile is empty.
  PLAYER_DATA.IO(0,LOADOUT.GetLoadoutStatsGroup())
  store.drain=function()
@@ -86,7 +159,7 @@
   return result
  end
  store.stats=function()
-  return {restored=store.restored,failed=store.failed,mismatch=0}
+  return {restored=store.restored,failed=store.failed,mismatch=store.mismatch,failure=store.failureText}
  end
 end)
 Lab.once('equip-preview-guard', function()
@@ -158,6 +231,15 @@ for _,menu in ipairs(manager.menuInfoStack) do
   local group=menu.fenceGroup
   rawset(group,"Frame",function(self) self._state=LUI.FenceGroup.STATE.pass end)
   rawset(group,"Passes",function(self) return true end)
+  -- otherwzm 202612251347 defaultLua [postmatch-fence]: a bypassed online-services fence can
+  -- leave its wait popup named "Signing into online platform" on the stack forever after a match.
+  for _,f in ipairs(group._fences or {}) do
+   if type(f)=="table" and f._openedWaitPopup then
+    LUI.FlowManager.RequestLeaveMenuByName(f._openedWaitPopup)
+    f._openedWaitPopup=nil
+   end
+  end
+  group._activeFenceIndex=nil
  end
 end
 return "Original mobile UI prepared; local handler will be reapplied on lazy reload"

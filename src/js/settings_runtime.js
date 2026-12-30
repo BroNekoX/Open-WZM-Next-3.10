@@ -168,11 +168,10 @@ const PERIOD=600;
        kbmTimer=setTimeout(kbmApply,0);
       }
       /* 线程优化（labthr）：settings-save 的 gfx.thread 是页面刚刚提交的值，缺键 = 不动。
-         泵在引擎线程，这里不能直接写 FUSE；setTimeout(0) 到 JS 定时器线程里做三件事：
+         泵在引擎线程，这里不能直接写 FUSE；setTimeout(0) 到 JS 定时器线程里做两件事：
            1) 调基线的 labSetThreadSetting 原子写 config.json（下一次 labGuard 启动用）；
-           2) 调 labThreads.persistLocal 把同一个值写进 local-settings 的 thread/gfx.thread，
-              两个文件与 UI 立即一致，马上杀进程也不丢开关；
-           3) labThreads.apply 启停调度（内部只在定时器线程读 /proc、/sys、改 nice/affinity）。
+           2) labThreads.apply 启停调度（内部只在定时器线程读 /proc、/sys、改 nice/affinity）。
+         local-settings 的 thread/gfx.thread 只由基线 labSaveSettings 单写，绝不再做第二份无锁读改写。
          boot() 读 local-settings 时跳过：labThreads 自己启动时读 local-settings.gfx.thread
          （没有该键才用 config.sched），并把 config.sched 对齐。 */
       let thrWanted;
@@ -190,9 +189,6 @@ const PERIOD=600;
          }
         }catch(e){ log(L,{threadPersistError:String((e&&e.message)||e).slice(0,120)}); thrWanted=undefined; }
         const T=globalThis.labThreads;
-        if(T&&typeof T.persistLocal==='function'){
-         try{ T.persistLocal(want); }catch(e){ log(L,{threadLocalError:String((e&&e.message)||e).slice(0,120)}); }
-        }
         if(T&&typeof T.apply==='function'){
          try{ T.apply(want); }catch(e){ log(L,{threadApplyError:String((e&&e.message)||e).slice(0,120)}); }
         }

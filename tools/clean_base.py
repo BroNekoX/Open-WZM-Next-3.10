@@ -1,21 +1,21 @@
 # -*- coding: utf-8 -*-
-"""干净基线（v5.0.0-Beta8）：split 原样取出，只替换启动页 / 往 harness 里拼回我们的东西。
+"""干净基线（v5.0.0-Beta8）：split 原样取出，更新启动页、应用名称与 harness。
 
     python tools/clean_base.py status     # 看 unpacked/splits 里现在是什么
     python tools/clean_base.py extract    # 从基线 apks 原样摊出 5 个 split（含原版 arm.apk）
-    python tools/clean_base.py page       # src/web/index.html -> base.apk（重签）
+    python tools/clean_base.py page       # 同步启动页与应用名称到 base.apk（重签）
     python tools/clean_base.py check      # 离线 dry-run：对当前源码跑全部静态校验（不写 split）
     python tools/clean_base.py lua        # 先 check，再把 harness 拼进 arm.apk（重签）
 
 为什么单独一个工具：之前用 build.py 出包，arm.apk 会被「当前源码构建的 harness」
 覆盖，于是 beta8 之后加的模组页 / 音频钩子又回来了。这里 arm.apk 的 harness 保持基线
 原样，只做受控追加：defaultLua / LAB_PAGE_LUA 两个字面量、GFX 白名单、带
-/* GENERATED:… */ 标记的 JS 块；base.apk 只换启动页。
+/* GENERATED:… */ 标记的 JS 块；base.apk 仅同步启动页资源和应用显示名。
 
 拼装只有一个纯函数 assemble_harness(base_js, body, page, ...)：不读环境变量、不写文件，
 入参相同输出必定相同。check 与 lua 共用它，所以「出包的那份」和「检查的那份」不可能分叉。
-页面只经 const LAB_PAGE_LUA 进 VM（基线 harness 的 prelude 消费 devPage||LAB_PAGE_LUA）；
-不要再把页面 rawset 进引导体 —— 那是重复内嵌，还会覆盖 dev_page.lua 热更。
+页面只经 const LAB_PAGE_LUA 进 VM（由 labUiBoot 作为大厅引导函数参数传入）；
+不要再把页面 rawset 进引导体 —— 那是重复内嵌，还会覆盖 adb_dev_page.lua 热更。
 """
 import base64
 import hashlib
@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -34,63 +35,57 @@ os.chdir(ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 
 import paths  # noqa: E402  路径只认 tools/paths.py
+import game_version
 import harness_patches as hp  # noqa: E402  唯一受控的基线 IIFE 局部函数补丁
 
 BASELINE = paths.BASELINE
 SPLITS = ('base.apk', 'arm.apk', 'asset.apk', 'en.apk', 'xx.apk')
 D = paths.SPLITS
-# 引导体由 8 段拼成，顺序 = 拆分前 lab_boot.lua 的物理顺序，拼回去仍是同一个 chunk
-# （不 loadstring、不 require）。拼接只能是「原样切片相加」：中间不许插分隔注释、
-# 不许补空行 —— 多一个字节 harness 的字节数 / sha256 就变。
-# boot_core.lua 必须第一位：整段是同一个 chunk，Lab 在它里面声明，后面每段的
-# Lab.xxx 都解析到这个 chunk 级 local（boot_gate 原来那句 local Lab 因此删掉）。
-# tests/python/test_boot_split.py 盯着顺序、拼接方式与未改动分段的字节。
+# 同一 chunk 内共享 local，boot_core 必须先声明 Lab。引导体逐段原样拼接。
 BOOT_PARTS = tuple(os.path.join(paths.LUA, n) for n in (
     'boot_core.lua', 'boot_gate.lua', 'boot_local.lua', 'boot_equip.lua',
-    'boot_page.lua', 'boot_match.lua', 'boot_lobby.lua', 'boot_pump.lua'))
-
-
-def boot_source():
-    """按 BOOT_PARTS 顺序原样拼出引导体。缺段、或旧的单文件还在，都直接 die。"""
-    missing = [p for p in BOOT_PARTS if not os.path.exists(p)]
-    if missing:
-        die('引导体分段缺失：%s' % ', '.join(os.path.basename(p) for p in missing))
-    if os.path.exists(paths.BODY_LUA):
-        die('%s 仍在：引导体已拆成 %s，删掉旧文件再来（不许两份来源）'
-            % (paths.BODY_LUA, ', '.join(os.path.basename(p) for p in BOOT_PARTS)))
-    out = []
-    for p in BOOT_PARTS:
-        with open(p, encoding='utf-8') as f:
-            out.append(f.read())
-    return ''.join(out)
-
+    'boot_page.lua', 'boot_match.lua', 'boot_lobby.lua', 'boot_mw2ui.lua', 'boot_pump.lua'))
 PAGE_SRC = paths.PAGE_HTML
-# 页面 Lua 由几段拼成：主体 + 各子页/覆盖层的分段文件。拼接在同一个 chunk 里，
-# 所以分段文件可以直接用 lab_page.lua 的本地函数（px / button / M …）。
 PAGE_LUA = paths.PAGE_LUA
-# part_match 的规则行只依赖 lab_page 的文件级 helper（px/mkTile/mkLabel/C_*/TS/YOFF/M）。
-# 原 part_lan.lua 的整屏 LAN PLAY 页已拆进 lab_page 的「局域网」页签（v6.0.0-Beta8），
-# 不再有独立 overlay；这里不拼它，避免两份局域网页面同时存在。
 PAGE_PARTS = tuple(os.path.join(paths.LUA, n) for n in (
-    'part_settings.lua', 'part_pchub.lua', 'part_match.lua',
+    'part_scroll.lua', 'part_settings.lua', 'part_match.lua',
     'part_br.lua', 'part_lanroom.lua'))
 
 
+def read_parts(parts):
+    """构建、热更和设置白名单都要求清单完整，避免漏掉整页功能。"""
+    missing = [p for p in parts if not os.path.isfile(p)]
+    if missing:
+        die('Lua 源码缺失：' + ', '.join(missing))
+    for p in parts:
+        with open(p, encoding='utf-8') as f:
+            yield p, f.read()
+
+
+def boot_source():
+    if os.path.exists(paths.BODY_LUA):
+        die('%s 仍在：引导体已拆成 BOOT_PARTS，请移走旧文件' % paths.BODY_LUA)
+    return ''.join(text for _, text in read_parts(BOOT_PARTS))
+
+
 def page_source():
-    src = open(PAGE_LUA, encoding='utf-8').read()
+    parts = read_parts((PAGE_LUA,) + PAGE_PARTS)
+    _, src = next(parts)
     k = src.rindex('\nreturn M')
     out = [src[:k]]
-    for p in PAGE_PARTS:
-        if not os.path.exists(p):
-            continue
+    for p, text in parts:
         out.append('\n-- ==================== %s ====================\n' % os.path.basename(p))
-        out.append(open(p, encoding='utf-8').read())
+        out.append(text)
     out.append('\nreturn M\n')
     return ''.join(out)
+
+
 PAGE_ENTRY = 'assets/bootstrap/index.html'
 # 断网启动的过渡页（splash.html 用 <script src=offline.js> 加载它）。源码 src/web/offline.js。
 OFFLINE_ENTRY = 'assets/bootstrap/offline.js'
 OFFLINE_SRC = os.path.join(paths.WEB, 'offline.js')
+RESOURCES_ENTRY = 'resources.arsc'
+BASE_RESOURCES_SHA256 = '9f47737a3bab4a8c921a59a9c7ddc5e2dc098d6f40c9d19fbded1d63d6d5739b'
 ARM_ENTRY = 'lib/arm64-v8a/liblab.startup.so'
 # 校验/缓存/清单路径。check 只写 CHECK_DIR；lua 才写 unpacked/harness/current.js（外部可能在读）。
 CHECK_DIR = paths.CHECK_DIR
@@ -135,6 +130,11 @@ C_INCLUDES = {
     'alldl.c': ('`', 'raw', False, False),
     'br_director.c': ('`', 'tpl', True, False),
     'gpu_batch.c': ('`', 'raw', False, True),
+    'frame_gen.c': ('`', 'raw', False, False),
+    'frame_hook.c': ('`', 'raw', False, False),
+    'pump_safe.c': ('`', 'raw', False, False),
+    'texture_override.c': ('`', 'raw', False, False),
+    'scene_gate.c': ('`', 'raw', False, False),
     'pool_fast.c': ('`', 'tpl', False, False),
     'kbm.c': ('"', 'dq', False, False),
     'lan_side_keep.c': ('`', 'raw', False, False),
@@ -144,6 +144,7 @@ C_INCLUDES = {
     'offline_start.c': ('`', 'raw', False, False),
     'res_bridge.c': ('`', 'raw', False, False),
     'snd_out.c': ('`', 'raw', False, False),
+    'mp_bots.c': ('`', 'raw', False, False),
 }
 
 
@@ -281,47 +282,63 @@ def shutil_rm(p):
     shutil.rmtree(p, ignore_errors=True)
 
 
+def rename_base_label(resources):
+    # aapt: base.apk 的 application/MainActivity 都引用 string/app_name (0x7f0e001c)。
+    # 基线资源池的 0x109 项从 0x1493 开始。保留槽位长度，后续字符串索引不变。
+    offset = 0x1493
+    old_label = b'\x0c\x0cWZM3.10 Next\0'
+    new_label = b'\x08\x08WZM Next\0'.ljust(len(old_label), b'\0')
+    end = offset + len(old_label)
+    if resources[offset:end] not in (old_label, new_label):
+        die('base.apk 的 app_name 不符合基线')
+    before, after = resources[:offset], resources[end:]
+    if hashlib.sha256(before + old_label + after).hexdigest() != BASE_RESOURCES_SHA256:
+        die('base.apk 的 resources.arsc 不符合基线')
+    return before + new_label + after
+
+
 def cmd_page():
     import repack_harness as rh
     if not os.path.exists(PAGE_SRC):
         die('缺 %s' % PAGE_SRC)
-    html = open(PAGE_SRC, 'rb').read()
+    with open(PAGE_SRC, 'rb') as source:
+        html = game_version.render(source.read())
     # 断网启动的过渡页（splash.html 里 <script src=offline.js>）：原 d23 版本会在离线时
     # 1.4 s 提前发 passPreloginFence，正好是我们自己 index.html 文档里禁止的那件事
     # （提前放行 -> 引擎转去自己的更新检查 -> 卡在「正在连接更新服务器」）。
     # 这里连同 base.apk 一起替换；src/web/offline.js 是唯一来源。
     offline = open(OFFLINE_SRC, 'rb').read()
     patches = {PAGE_ENTRY: html, OFFLINE_ENTRY: offline}
-    p = baseline()
+    baseline()
     base = os.path.join(D, 'base.apk')
     if not os.path.exists(base):
         die('先 extract')
-    src = zipfile.ZipFile(base)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, 'w') as zo:
-        for info in src.infolist():
-            if info.filename.startswith('META-INF/'):
-                continue
-            data = patches.get(info.filename)
-            if data is None:
-                data = src.read(info.filename)
-            # Android 11+ 要求 resources.arsc 不压缩且 4 字节对齐（否则 installPackageLI 直接拒装：
-            # “requires the resources.arsc ... aligned on a 4-byte boundary”）。zipalign 的等价做法是
-            # 给 STORED 条目加 0xd935 padding extra —— 与 repack_harness.aligned_info 同一实现。
-            if info.compress_type == zipfile.ZIP_STORED:
-                zi = rh.aligned_info(zo, info.filename, info.date_time, rh.ALIGN_REST)
-            else:
-                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                zi.compress_type = info.compress_type
-            zi.external_attr = info.external_attr
-            zo.writestr(zi, data)
-    tmp = os.path.join(paths.TMP, 'base_page.apk')
-    os.makedirs(os.path.dirname(tmp), exist_ok=True)
-    open(tmp, 'wb').write(buf.getvalue())
-    rh.sign(tmp, base, True)
-    os.remove(tmp)
-    print('[clean] base.apk 启动页 %s bytes + offline.js %s bytes -> %s'
-          % (format(len(html), ','), format(len(offline), ','), base))
+    os.makedirs(paths.TMP, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=paths.TMP, prefix='base-') as tmp:
+        unsigned = os.path.join(tmp, 'base-unsigned.apk')
+        signed = os.path.join(tmp, 'base.apk')
+        with zipfile.ZipFile(base) as src:
+            patches[RESOURCES_ENTRY] = rename_base_label(src.read(RESOURCES_ENTRY))
+            changed = [name for name, data in patches.items() if src.read(name) != data]
+            if not changed:
+                print('[clean] base.apk 已同步启动页与应用名称')
+                return
+            with zipfile.ZipFile(unsigned, 'w') as zo:
+                for info in src.infolist():
+                    if info.filename.startswith('META-INF/'):
+                        continue
+                    data = patches[info.filename] if info.filename in patches else src.read(info.filename)
+                    # Android 11+ 要求 resources.arsc 不压缩且 4 字节对齐。
+                    if info.compress_type == zipfile.ZIP_STORED:
+                        zi = rh.aligned_info(zo, info.filename, info.date_time, rh.ALIGN_REST)
+                    else:
+                        zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                        zi.compress_type = info.compress_type
+                    zi.external_attr = info.external_attr
+                    zo.writestr(zi, data)
+        rh.sign(unsigned, signed, True)
+        os.replace(signed, base)
+    print('[clean] base.apk 已同步 ' + ', '.join(changed))
 
 
 def js_string_end(src, start):
@@ -365,9 +382,8 @@ def gfx_extra():
     # map_detail_dl：启动页资源页的高清资源串流开关。它不是引擎 dvar，只作为普通
     # 数值存档留在 local-settings.json 的 gfx 下，Lua 启动时据此决定 Prefetch 开/停。
     keys = ['pcMenu', 'ui_scale_pct', 'map_detail_dl', 'team_side']
-    for p in PAGE_PARTS:
-        if os.path.exists(p):
-            keys += re.findall(r"key = '([a-z_]+)'", open(p, encoding='utf-8').read())
+    for _, text in read_parts(PAGE_PARTS):
+        keys += re.findall(r"key = '([a-z_]+)'", text)
     if not keys:
         return ''
     out = []
@@ -461,6 +477,10 @@ JS_OLDMAP_INSTALL = _oldmap_segment('JS_OLDMAP_INSTALL')
 JS_RESBRIDGE = js_src('src', 'js', 'resource_manager.js')
 JS_RESAD = js_src('src', 'js', 'resource_alldl.js')
 JS_RESPUMP = js_src('src', 'js', 'resource_pump.js')
+# The frame listener needs the bridge functions and MEDIA to be initialized.
+JS_PUMPSAFE = '\n'.join(js_src('src', 'js', name) for name in
+                        ('texture_override.js', 'ui_boot.js', 'pump_safe.js'))
+JS_ANCHOR_PUMPSAFE = "try{globalThis.labStateWrite('js-start');}catch(_){}"
 
 JS_BRINFIL = js_src('src', 'js', 'br_infil.js')
 
@@ -480,10 +500,15 @@ JS_PERF = js_src('src', 'js', 'perf_stats.js')
 # Vulkan 绘制合并 / breadcrumb 丢弃 / 半速计算（labgpu）：上游 build 202612132246「gpubatch」的移植，
 # 源码见 src/js/gpu_batch.js。默认开（gpu_batch/gpu_crumbs/gpu_halfrate 都读 labGpu.json），
 # 合并只在 vkCreateDevice 确认支持 multiDrawIndirect 后才生效；class 2 半速默认永久关闭。
-JS_GPU = js_src('src', 'js', 'gpu_batch.js')
+JS_GPU = js_src('src', 'js', 'gpu_batch.js') + '\n' + js_src('src', 'js', 'gpu_driver.js')
+# 帧生成交换链探针（labfg）：默认关闭，只收集呈现/交换链计数；真正的 GPU 插帧尚不在本版。
+JS_FRAMEGEN = js_src('src', 'js', 'frame_gen.js')
 
 # 局内跳过字体预缓存（labglyph）：WZM-RC52 rt.c 同偏移结论的移植，源码见 src/js/glyph_skip.js。
 JS_GLYPH = js_src('src', 'js', 'glyph_skip.js')
+
+# 上游 202612251347 已真机修复的引擎崩溃点：逐字节守卫，只装匹配的本机 libgame。
+JS_ENGINE = js_src('src', 'js', 'engine_fixes.js')
 
 # 字符串池位图分配器（labpool）：上游「pool」的移植，源码见 src/js/pool_fast.js。
 # 只换查找方式（线性首次适配 -> 位图），Config/lengths/external text 与基线逐字段一致。
@@ -518,6 +543,16 @@ JS_PLAYERNAME = js_src('src', 'js', 'player_name.js')
 # 必须在脚本顶层装载，早于 bdNet 的第一次启动。
 JS_OFFLINE = js_src('src', 'js', 'offline_start.js')
 
+# fatal 文本捕获（labfatal）：libgame+0x25f6794 是致命错误路径里"写错误日志"的那次 bl，
+# 0x25f6798/0x25f67a0 随后故意写 0x13 制造 SIGSEGV。只读该调用的目标缓冲（obj+0x2f4，0x384 B），
+# 把文本写进基线异常处理器已经在读的内存槽（labLastResult / labRing），由 200 ms 的 labLogFlush
+# 落进 files/crash-last.json。源码 src/js/fatal_log.js；不改控制流、不做文件 I/O、不打日志洪泛。
+JS_FATAL = js_src('src', 'js', 'fatal_log.js')
+
+# scene gate（labscenegate，P0-3）：0x134febc 的 baseline JS onEnter/onLeave 换成唯一 CModule。
+# 挂在 boot 锚点，setTimeout(0) 等 baseline 定义 globalThis.lab310SceneGate 后再先 attach C、再 detach 旧 JS。
+JS_SCENEGATE = js_src('src', 'js', 'scene_gate.js')
+
 # 战区导演（labbrdir）：src/js/br_director.js 全文 + 接线壳，来源见 docs/reverse/BR-DIRECTOR-INTEGRATION.md。
 # 默认拼进 harness（运行时开关 globalThis.labBrDirOn，===false 才不跑）；构建期彻底不拼：LAB_NOBRD=1。
 # 挂点 0x40789c0 上的网格投放 hook 在模板 2270-2345；这里按老外的顺序「先 attach 导演、再 detach 网格」
@@ -529,7 +564,8 @@ JS_ANCHOR_MATCH = "globalThis.lab310CreateMatch();}"
 
 JS_BRD_HEAD = r'''    /* labbrdir（受控 JS 拼接点；tools/clean_base.py 的 splice_js 生成，别手改，重复运行不会重复插）。
        战区导演接线：下面内联 src/js/br_director.js 全文（顶层只产生 globalThis.labBrDirector，只求值一次）。
-       起图那一拍（local-create-match-lobby:，本行之上刚跑完 lab310CreateMatch -> lab310FixedSquads.reset）
+       起图那一拍（本地图为 local-create-match-lobby，本行之上刚跑完 lab310CreateMatch -> lab310FixedSquads.reset；
+       LAN 主机为 local-play:lan-lobby-start:<人数>:<地图>:<小队>:<难度>:<目标人数>，沿用 party 并在本块 reset 固定小队）
        做三件事：init（config 用基线 lab310FixedSquads.cfg —— C 落地时写 config[16+id*8]=3，基线的首发枪
        hook 读这一行）-> 在 0x40789c0 上先 attach 导演的 brd_on_enter -> 再 detach 网格投放 hook。
         之后每拍：起图那拍 match(diff)，tick() 按 250 ms 节流（Lua 的 os.time 只有 1 s，不能做节流；
@@ -541,11 +577,16 @@ JS_BRD_HEAD = r'''    /* labbrdir（受控 JS 拼接点；tools/clean_base.py �
      try{
       const labBrLan=(status===0&&result.indexOf('local-play:lan-lobby-start:')===0);
       const labBrLanParts=labBrLan?String(result).split(':'):null;
-      const labBrLanBr=!!(labBrLanParts&&labBrLanParts.length>=6&&(labBrLanParts[3]==='mp_mgl_escape4'||labBrLanParts[3]==='mp_mgl_verdansk'));
-      if(labBrLanBr){globalThis.lab310MatchMap=labBrLanParts[3];globalThis.lab310SquadSize=Number(labBrLanParts[4]);}
+      const labBrLanBr=!!(labBrLanParts&&labBrLanParts.length>=7&&(labBrLanParts[3]==='mp_mgl_escape4'||labBrLanParts[3]==='mp_mgl_verdansk'));
+      if(labBrLanBr){
+       globalThis.lab310MatchMap=labBrLanParts[3];globalThis.lab310SquadSize=Number(labBrLanParts[4]);globalThis.lab310PlayerCount=Number(labBrLanParts[6])||0;
+       /* LAN 主机不重建 party，但战区导演仍要按本局地图/真实小队/目标人数重置固定小队表。 */
+       const labBrLanFs=globalThis.lab310FixedSquads;
+       if(labBrLanFs&&typeof labBrLanFs.reset==='function')labBrLanFs.reset(globalThis.lab310MatchMap,globalThis.lab310SquadSize||2,globalThis.lab310PlayerCount);
+      }
       const labBrBeat=(status===0&&result.indexOf('local-create-match-lobby:')===0)||labBrLanBr;
       const labBrBrMap=(globalThis.lab310MatchMap==='mp_mgl_escape4'||globalThis.lab310MatchMap==='mp_mgl_verdansk');
-      if(labBrBeat&&labBrBrMap&&!globalThis.labBrDirCtl){
+      if(labBrBeat&&labBrBrMap&&!globalThis.labBrDirCtl&&!globalThis.labBrDirPending){
        const labBrFs=globalThis.lab310FixedSquads;
        if(!labBrFs||!labBrFs.cfg||!labBrFs.cm){
         if(!globalThis.labBrDirNoGrid){globalThis.labBrDirNoGrid=true;log('br-director',{error:'no-grid-placement'});}
@@ -556,32 +597,49 @@ JS_BRD_HEAD = r'''    /* labbrdir（受控 JS 拼接点；tools/clean_base.py �
 
 JS_BRD_TAIL = r'''
         }
-        const labBrD=globalThis.labBrDirector;
-        const labBrR=labBrD.init({configPtr:labBrFs.cfg,humanbots:true,drops:false,
-                                  log:function(o){log('br-director',o);}});
-        log('br-director',{init:labBrR.ok,why:labBrR.why,stateSize:labBrR.stateSize||0});
-        if(!labBrR.ok){globalThis.labBrDirErr=String(labBrR.why||'init');globalThis.labBrDirOn=false;}
-        else{
-         const labBrBase=Process.findModuleByName('libgame.so').base;
-         const labBrCtl={cfg:labBrFs.cfg,hook:null,tickAt:0,diff:0,matches:0,errs:0};
-         /* 先 attach 新的：这一句抛错时旧的网格 hook 仍然挂着（老外 3668-3669 的顺序） */
-         labBrCtl.hook=Interceptor.attach(labBrBase.add(0x40789c0),{onEnter:labBrD.frameHandler()});
-         if(labBrFs.hook){try{labBrFs.hook.detach();}catch(e){log('br-director',{detach:String(e).slice(0,80)});}labBrFs.hook=null;}
-         globalThis.labBrDirCtl=labBrCtl;
-         globalThis.labBrDirOff=function(){
-          try{
-           const C=globalThis.labBrDirCtl;
-           if(C&&C.hook){try{C.hook.detach();}catch(e){}C.hook=null;}
-           const F=globalThis.lab310FixedSquads;
-           if(F&&F.cm&&F.cfg&&F.cfg.readU32()===1&&!F.hook)
-            F.hook=Interceptor.attach(Process.findModuleByName('libgame.so').base.add(0x40789c0),{onEnter:F.cm.on_enter});
-           if(globalThis.labBrDirector&&typeof globalThis.labBrDirector.stop==='function')globalThis.labBrDirector.stop();
-           globalThis.labBrDirCtl=null;globalThis.labBrDirOn=false;
-           log('br-director',{msg:'off',grid:!!(F&&F.hook)});
-          }catch(e){globalThis.labBrDirOn=false;log('br-director',{off:String(e).slice(0,120)});}
-         };
-         log('br-director',{msg:'director on, grid placement off'});
-        }
+        /* CModule compilation and Interceptor.attach pause other threads. The pump runs on the
+           engine's Lua thread; compiling/attaching here can deadlock map start. Only snapshot the
+           intent now; build and hook on the JS timer thread, while the grid hook stays live. */
+        globalThis.labBrDirPending=true;
+        const labBrInitDiff=Number(String(result).split(':')[5]);
+        setTimeout(function(){
+         globalThis.labBrDirPending=false;
+         if(globalThis.labBrDirOn===false||globalThis.labBrDirCtl)return;
+         const labBrD=globalThis.labBrDirector;
+         if(!labBrD){globalThis.labBrDirErr='no-director';globalThis.labBrDirOn=false;return;}
+         try{
+          const labBrR=labBrD.init({configPtr:labBrFs.cfg,humanbots:true,drops:false,
+                                    log:function(o){log('br-director',o);}});
+          log('br-director',{init:labBrR.ok,why:labBrR.why,stateSize:labBrR.stateSize||0});
+          if(!labBrR.ok){globalThis.labBrDirErr=String(labBrR.why||'init');globalThis.labBrDirOn=false;return;}
+          const labBrBase=Process.findModuleByName('libgame.so').base;
+          const labBrCtl={cfg:labBrFs.cfg,hook:null,tickAt:0,diff:isFinite(labBrInitDiff)?labBrInitDiff:0,matches:0,errs:0};
+          /* 先 attach 新的：这一句抛错时旧的网格 hook 仍然挂着（老外 3668-3669 的顺序） */
+          labBrCtl.hook=Interceptor.attach(labBrBase.add(0x40789c0),{onEnter:labBrD.frameHandler()});
+          if(labBrFs.hook){try{labBrFs.hook.detach();}catch(e){log('br-director',{detach:String(e).slice(0,80)});}labBrFs.hook=null;}
+          globalThis.labBrDirCtl=labBrCtl;
+          globalThis.labBrDirOff=function(){
+           try{
+            const C=globalThis.labBrDirCtl;
+            if(C&&C.hook){try{C.hook.detach();}catch(e){}C.hook=null;}
+            const F=globalThis.lab310FixedSquads;
+            if(F&&F.cm&&F.cfg&&F.cfg.readU32()===1&&!F.hook)
+             F.hook=Interceptor.attach(Process.findModuleByName('libgame.so').base.add(0x40789c0),{onEnter:F.cm.on_enter});
+            if(globalThis.labBrDirector&&typeof globalThis.labBrDirector.stop==='function')globalThis.labBrDirector.stop();
+            globalThis.labBrDirCtl=null;globalThis.labBrDirOn=false;
+            log('br-director',{msg:'off',grid:!!(F&&F.hook)});
+           }catch(e){globalThis.labBrDirOn=false;log('br-director',{off:String(e).slice(0,120)});}
+          };
+          labBrCtl.matches=1;
+          const labBrM=labBrD.match(labBrCtl.diff);
+          log('br-director',{match:labBrM.ok,diff:labBrCtl.diff,elite:labBrCtl.diff>=4,cfg0:labBrCtl.cfg.readU32(),players:globalThis.lab310PlayerCount,map:globalThis.lab310MatchMap});
+          log('br-director',{msg:'director on, grid placement off'});
+         }catch(e){
+          globalThis.labBrDirErr=String(e).slice(0,120);globalThis.labBrDirOn=false;
+          try{if(labBrD&&typeof labBrD.stop==='function')labBrD.stop();}catch(_){}
+          log('br-director',{error:globalThis.labBrDirErr});
+         }
+        },0);
        }
       }
       const labBrCt=globalThis.labBrDirCtl;
@@ -611,6 +669,7 @@ JS_BRD_BODY = JS_BRD_HEAD + JS_BRD + JS_BRD_TAIL
 JS_ANCHOR_EQUIP = ("if(status===0&&result.startsWith('equipment-save:'))"
                    "result=globalThis.labSaveEquipment(result.slice(15));")
 JS_FPS_GET = r'''
+    if(status===0&&(result.startsWith('local-play:')||result.startsWith('boot-ok:')))labUiBoot.matchEvent(result);
     /* settings-save 的 gfx 统一分发；持久化仍由紧随其后的 labSaveSettings 负责。 */
     if(status===0&&result.startsWith('settings-save:')){
      try{
@@ -694,16 +753,25 @@ def splice_js(js, with_js=True, probe=False, oldmap=False, brd=True):
     js, made['labbotdmg'] = splice_js_block(js, 'labbotdmg', JS_ANCHOR_BOOT, JS_BOTDAMAGE)
     js, made['labperf'] = splice_js_block(js, 'labperf', JS_ANCHOR_SETTINGS, JS_PERF)
     js, made['labgpu'] = splice_js_block(js, 'labgpu', JS_ANCHOR_BOOT, JS_GPU)
+    js, made['labfg'] = splice_js_block(js, 'labfg', JS_ANCHOR_BOOT, JS_FRAMEGEN)
     js, made['labglyph'] = splice_js_block(js, 'labglyph', JS_ANCHOR_BOOT, JS_GLYPH)
+    js, made['labengfix'] = splice_js_block(js, 'labengfix', JS_ANCHOR_BOOT, JS_ENGINE)
     js, made['labpool'] = splice_js_block(js, 'labpool', JS_ANCHOR_SETTINGS, JS_POOL)
     js, made['labsndrep'] = splice_js_block(js, 'labsndrep', JS_ANCHOR_BOOT, JS_SNDREPLACE)
     js, made['labname'] = splice_js_block(js, 'labname', JS_ANCHOR_BOOT, JS_PLAYERNAME)
     js, made['laboffline'] = splice_js_block(js, 'laboffline', JS_ANCHOR_BOOT, JS_OFFLINE)
+    js, made['labscenegate'] = splice_js_block(js, 'labscenegate', JS_ANCHOR_BOOT, JS_SCENEGATE)
+    # 放在非条件 boot 块的最后一处：它在脚本加载期最早装好（fatal 可能早于第一次泵）。
+    js, made['labfatal'] = splice_js_block(js, 'labfatal', JS_ANCHOR_BOOT, JS_FATAL)
     if probe:
         js, made['labprobe'] = splice_js_block(js, 'labprobe', JS_ANCHOR_SETTINGS, JS_PROBE)
     if oldmap:
         js, made['labjs'] = splice_js_block(js, 'labjs', JS_ANCHOR_SETTINGS, JS_LABJS)
-        js, made['labom'] = splice_js_block(js, 'labom', JS_ANCHOR_SETTINGS, JS_OLDPMAPS)
+        # B1 must run at script load: gpu_batch installs from a boot-anchor setTimeout(0) and
+        # asks labOmProbe whether a converted map exists before deciding to enable the
+        # bindless clamp (M[40]). At the message-dispatch anchor the probe is not defined yet:
+        # runtime 12-17 logs show clamp:0 for a session with two converted maps installed.
+        js, made['labom'] = splice_js_block(js, 'labom', JS_ANCHOR_BOOT, JS_OLDPMAPS)
         js, made['labompatch'] = splice_js_block(js, 'labompatch', JS_ANCHOR_SETTINGS, JS_OLDMAP_PATCH)
         js, made['labominstall'] = splice_js_block(js, 'labominstall', JS_ANCHOR_SETTINGS, JS_OLDMAP_INSTALL)
         js, made['labresbridge'] = splice_js_block(js, 'labresbridge', JS_ANCHOR_BOOT, JS_RESBRIDGE)
@@ -711,6 +779,10 @@ def splice_js(js, with_js=True, probe=False, oldmap=False, brd=True):
         js, made['labrespump'] = splice_js_block(js, 'labrespump', JS_ANCHOR_SETTINGS, JS_RESPUMP)
     if brd:
         js, made['labbrdir'] = splice_js_block(js, 'labbrdir', JS_ANCHOR_MATCH, JS_BRD_BODY)
+    # 手柄导航输入：和 labrespump 同一个锚点（那里有 L / getField / pushString / call，
+    # 是泵里唯一能安全往 UI Lua 推值的地方）。不依赖 oldmap/probe。
+    # MEDIA and the diagnostic writer must be initialized before enabling callbacks.
+    js, made['labpumpsafe'] = splice_js_block(js, 'labpumpsafe', JS_ANCHOR_PUMPSAFE, JS_PUMPSAFE)
     return js, made
 
 
@@ -798,7 +870,7 @@ def load_body_page():
 def baseline_harness(refresh=False):
     """从基线 apks 里只读抠出 harness 文本（arm.apk -> liblab.startup.so -> JS）。
 
-    缓存到 CHECK_DIR/base_harness.js；每次用前按 BASE_HARNESS_SHA256 校验，缓存被改或
+    缓存到 unpacked/harness/baseline.js；每次用前按 BASE_HARNESS_SHA256 校验，缓存被改或
     基线被换都会当场报错。LAB_REFRESH=1 强制重新抠。
     """
     if not refresh:
@@ -831,6 +903,17 @@ def assemble_harness(base_js, body, page, gfx_extra='', with_js=True, probe=Fals
     不读环境变量、不写文件、不碰网络/设备；同样的入参永远得到同一份输出（check 与 lua 共用）。
     页面只经 const LAB_PAGE_LUA 进 VM，绝不再把页面 rawset 进引导体（重复内嵌 + 覆盖 dev_page）。
     """
+    if 'pump-frame-owner' in hp.ids(patches):
+        if not with_js:
+            die('当前基线补丁依赖帧末分派，不能关闭全部 JS 块')
+        markers = ('TARGET_BEGIN', 'TARGET_END', 'MATCH_END', 'PREPARE_END')
+        previous = -1
+        for key in markers:
+            marker = '-- LAB_UI_' + key
+            pos = body.find(marker)
+            if pos <= previous or body.count(marker) != 1:
+                die('引导体切片标记缺失、重复或顺序错误 ' + marker)
+            previous = pos
     js = splice(base_js, 'defaultLua', body)
     js = splice(js, 'LAB_PAGE_LUA', page)
     js = splice_gfx(js, gfx_extra)
@@ -932,16 +1015,23 @@ def check_assembled(base_js, res, gfx_extra, body, page, checkdir=CHECK_DIR, ver
 
     if not flags['nojs']:
         f = block_text(js, 'labfps') or ''
-        ok = all(k in f for k in ('0x209f6f0', '0x1449cec', '0x567e3e4'))
-        # 不再改刷新率（0x29afb6c）：把面板压到 60 Hz 会让退局回大厅的 UI 明显变慢（设备实测）。
-        ok = ok and 'B.add(0x29afb6c)' not in f and '0x1449cd8' not in f
-        add('fps 守卫', ok, '函数/返回地址/目标槽（不改刷新率）' if ok else 'labfps 块缺关键地址或守卫')
+        ok = all(k in f for k in ('0x209f6f0', '0x1449cec', '0x567e3e4',
+                                   '0x29afb6c', '0x1449cd8', '0x567e3e0'))
+        add('fps 守卫', ok, '帧目标与显示刷新率（返回地址 + 已发送槽）' if ok else 'labfps 块缺关键地址或守卫')
 
-    tokens = ('labPumpGate', 'b.add(0x47ded18)', 'LAB_CTL')
-    add('pump gate 不变', all(js.count(t) == base_js.count(t) for t in tokens),
-        ' '.join('%s %d/%d' % (t, js.count(t), base_js.count(t)) for t in tokens))
+    safe_block = block_text(js, 'labpumpsafe') or ''
+    tokens = ('labPumpGate', 'b.add(0x47ded18)', 'LAB_CTL', 'gate.lab_pcall')
+    gate_expected = hp.apply(base_js, patches)
+    add('pump gate 不变', all(js.count(t) == gate_expected.count(t) for t in tokens),
+        ' '.join('%s %d/%d' % (t, js.count(t), gate_expected.count(t)) for t in tokens))
     tuned = [n for n in res['made'] if any(t in (block_text(js, n) or '') for t in tokens)]
     add('块不碰闸门', not tuned, '插入块里出现闸门符号: %s' % (tuned or '无'))
+    if 'pump-remove-pcall-hook' in hp.ids(patches):
+        add('不拦截 lua_pcall', not any(t in js for t in tokens), '唯一入口应为帧末')
+    add('安全点块有安全点', '0x144c29c' in safe_block and 'onLeave:cm.frame_leave' in safe_block,
+        'labpumpsafe 必须使用 WZM_Main 帧末原生监听器')
+    add('安全点块无定时兜底', 'setInterval' not in safe_block and 'setTimeout' not in safe_block,
+        'labpumpsafe 不允许 15s/3s 自动回退的定时兜底')
 
     allowed = {'labfix', 'labinfil', 'labfps', 'labfpsget', 'labgfx'}
     allowed.add('labkbm')
@@ -951,9 +1041,12 @@ def check_assembled(base_js, res, gfx_extra, body, page, checkdir=CHECK_DIR, ver
     allowed.add('labbotdmg')
     allowed.add('labname')
     allowed.add('laboffline')
+    allowed.add('labfatal')
     allowed.add('labperf')
     allowed.add('labgpu')
+    allowed.add('labfg')
     allowed.add('labglyph')
+    allowed.add('labengfix')
     allowed.add('labpool')
     if flags['brd']:
         allowed.add('labbrdir')
@@ -963,6 +1056,9 @@ def check_assembled(base_js, res, gfx_extra, body, page, checkdir=CHECK_DIR, ver
         allowed |= {'labjs', 'labom', 'labompatch', 'labominstall',
                     'labresbridge', 'labresad', 'labrespump'}
     allowed.add('labsndrep')
+    allowed.add('labpadnav')
+    allowed.add('labpumpsafe')
+    allowed.add('labscenegate')
     names = set(generated_names(js))
     unknown = sorted(names - allowed)
     paired = all(js.count(js_mark(n)[0]) == 1 and js.count(js_mark(n)[1]) == 1 for n in names)

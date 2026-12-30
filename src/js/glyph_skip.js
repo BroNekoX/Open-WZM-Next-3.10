@@ -46,10 +46,18 @@ if(!globalThis.labGlyphArmed){
     };
     S.state='armed';
     logx({state:'armed',addr:fn.toString()});
-    S.timer=setInterval(function(){try{S.sync();}catch(e){
-     S.err=String((e&&e.message)||e).slice(0,120);S.state='error';logx({state:'error',err:S.err});
-     clearInterval(S.timer);S.timer=0;   /* 按契约：失败只记一次，不再每 200 ms 重试 */
-    }},200);
+    /* Replacing a hook can suspend other threads. Run off WZM_Main and coalesce VM transitions. */
+    S.schedule=function(){
+     if(S.pending||S.state==='error'||on===(globalThis.labInMatch===1))return;
+     S.pending=true;
+     setTimeout(function(){
+      S.pending=false;
+      try{S.sync();}catch(e){
+       S.err=String((e&&e.message)||e).slice(0,120);S.state='error';logx({state:'error',err:S.err});
+      }
+     },0);
+    };
+    S.sync();
    }catch(e){S.state='error';S.err=String((e&&e.message)||e).slice(0,160);logx({state:'error',err:S.err});}
   },0);
  })();

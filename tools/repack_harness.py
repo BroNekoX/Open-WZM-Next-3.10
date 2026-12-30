@@ -11,10 +11,14 @@
 底层约定：base / asset / en / xx 逐字节搬运，只重签 arm split
 （lib/arm64-v8a/liblab.startup.so 换成新 harness）、必要时重签 base split（换启动页 / maxSdk）。
 签名密钥是 dist/keys/wzm.keystore；工具链是 tools/bin/android-14。
+
+可选：src/native/lib/arm64-v8a/libnexter_*.so（用户自建 arm64 共享库）静态追加进 arm.apk，
+按名称排序、16 KiB 对齐；目录不存在就不带。只读 ELF 头做静态校验，不加载、不注入。
 """
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -35,13 +39,18 @@ if not os.path.exists(JAVA):
 APKSIGNER = os.path.join(BT, 'lib', 'apksigner.jar')
 ZIPALIGN = os.path.join(BT, 'zipalign.exe')
 KS = paths.KEYSTORE
-KS_PASS = 'wzm123456'
 ALIAS = 'wzm'
 ARM_ENTRY = 'lib/arm64-v8a/liblab.startup.so'
 # 注意：liblab.original.so / liblab.clean.so 看着像构建残留，其实运行时要用 ——
 # harness 在 /proc/self/maps 里找到 liblab.so 后，按名字换出这两个文件
 # （labOriginalImage / labOriginalNativeELF），删掉就进不了游戏（d113 实测）。
 DROP_ENTRIES = ()
+# 可选自建库：只认 src/native/lib/arm64-v8a/libnexter_*.so（用户本机 NDK 编译，不入库）。
+# libnexter_ 是保留命名空间：它只能由本工具写进 arm.apk；重构建要能清掉源码已删的旧条目，
+# 所以原有模块不能落在这个命名空间里。
+NEXTER_DIR = 'lib/arm64-v8a/'
+NEXTER_NAME = re.compile(r'libnexter_[A-Za-z0-9_]+\.so')
+ALIGN_NATIVE = 16384
 # Android 17（API 37）会拒绝 maxSdkVersion < 37 的包。基线里没有这个属性就不用动；
 # 有就改成 37（等价于「不限上界」），并重签 base split —— 五个分包必须同一把钥匙。
 MAX_SDK = 37
@@ -145,8 +154,8 @@ def rebuild_apk(raw, entry, new_data):
 
 
 def sign(path, out, verify):
-    run([JAVA, '-jar', APKSIGNER, 'sign', '--ks', KS, '--ks-pass', 'pass:' + KS_PASS,
-         '--key-pass', 'pass:' + KS_PASS, '--ks-key-alias', ALIAS, '--min-sdk-version', '29',
+    run([JAVA, '-jar', APKSIGNER, 'sign', '--ks', KS, '--ks-pass', 'env:WZM_KEYSTORE_PASSWORD',
+         '--key-pass', 'env:WZM_KEYSTORE_PASSWORD', '--ks-key-alias', ALIAS, '--min-sdk-version', '29',
          '--v1-signing-enabled', 'false', '--v2-signing-enabled', 'true',
          '--v3-signing-enabled', 'true', '--out', out, path])
     # apksigner 顺手写一个 v4 的 .idsig（只有 adb install 增量安装才用），我们不装增量包，
@@ -159,14 +168,106 @@ def sign(path, out, verify):
     return out
 
 
+def nexter_name_ok(name):
+    """严格名称：libnexter_<字母数字下划线>.so，单层文件名。"""
+    return bool(NEXTER_NAME.fullmatch(name))
+
+
+def elf_arm64_dyn_error(data):
+    """静态检查 ELF64 / 小端 / AArch64 / ET_DYN，只读文件头，不加载不执行。合法返回 None。"""
+    if len(data) < 64:
+        return 'ELF64 头不完整（%d 字节）' % len(data)
+    if data[:4] != b'\x7fELF':
+        return '不是 ELF（magic 不符）'
+    if data[4] != 2:
+        return '不是 ELF64（EI_CLASS=%d）' % data[4]
+    if data[5] != 1:
+        return '不是小端（EI_DATA=%d）' % data[5]
+    if data[6] != 1:
+        return 'EI_VERSION=%d' % data[6]
+    e_type, e_machine = struct.unpack_from('<HH', data, 16)
+    if e_type != 3:
+        return '不是共享库 ET_DYN（e_type=%d）' % e_type
+    if e_machine != 183:
+        return '不是 AArch64（e_machine=%d）' % e_machine
+    return None
+
+
+def collect_nexter_libs(lib_dir):
+    """读 src/native/lib/arm64-v8a/libnexter_*.so；目录不存在 = 没有可选库。
+
+    目录里每个条目都必须是非 symlink 的普通文件、严格名称、合法 ELF64 小端 AArch64 DYN；
+    任何一条不满足都 sys.exit（不静默跳过）。返回按名称排序的 [(name, bytes)]。
+    """
+    if not os.path.lexists(lib_dir):
+        return []
+    if os.path.islink(lib_dir) or not os.path.isdir(lib_dir):
+        sys.exit('可选库路径必须是真实目录（不许 symlink / 文件）: ' + lib_dir)
+    with os.scandir(lib_dir) as it:
+        entries = sorted(it, key=lambda e: e.name)
+    out = []
+    for e in entries:
+        if e.is_symlink():
+            sys.exit('可选库不许是 symlink: ' + e.path)
+        if not e.is_file(follow_symlinks=False):
+            sys.exit('可选库目录只许放 libnexter_*.so 普通文件: ' + e.path)
+        if not nexter_name_ok(e.name):
+            sys.exit('可选库名称不合法（只接受 libnexter_[A-Za-z0-9_]+.so）: ' + e.path)
+        with open(e.path, 'rb') as f:
+            blob = f.read()
+        err = elf_arm64_dyn_error(blob)
+        if err:
+            sys.exit('可选库 %s: %s' % (e.path, err))
+        out.append((e.name, blob))
+    return out
+
+
+def arm_plan(existing_names, lib_names):
+    """arm.apk 的条目计划：(保留的原条目（原顺序）, 要丢弃的旧可选库, 要追加的新可选库)。
+
+    原条目里 lib/arm64-v8a/libnexter_*.so 是本工具上次写入的可选槽位，一律丢掉重写，
+    这样源码删掉的库不会留在包里（重复构建无残留）；其余条目一个不动，
+    新库也不许与任何保留下来的原条目同名（不能替换任一原有模块）。
+    """
+    keep, stale = [], []
+    for n in existing_names:
+        if n.startswith('META-INF/') or n in DROP_ENTRIES:
+            continue
+        base = n[len(NEXTER_DIR):] if n.startswith(NEXTER_DIR) else ''
+        if nexter_name_ok(base):
+            stale.append(n)
+        else:
+            keep.append(n)
+    kept = set(keep)
+    ordered = []
+    for name in sorted(lib_names):
+        if not nexter_name_ok(name):
+            sys.exit('可选库名称不合法: %r' % (name,))
+        if name in ordered:
+            sys.exit('可选库重名: ' + name)
+        target = NEXTER_DIR + name
+        if target == ARM_ENTRY or target in kept:
+            sys.exit('可选库会替换原有模块: ' + target)
+        ordered.append(name)
+    return keep, stale, ordered
+
+
 def build_arm(arm_src, data, tmp, verify):
-    """arm.apk 只换 harness 一个条目：对齐写入，丢掉旧签名，然后重签一次。"""
+    """arm.apk 换 harness 一个条目，并带上 src/native/lib/arm64-v8a 里现存的可选库。
+
+    原有条目按原顺序对齐写入（.so 4 KiB、其余 4 B）；可选库按名称排序追加、16 KiB 对齐；
+    旧签名和上次构建留下的旧可选库一律丢掉，然后重签一次。
+    """
     t0 = time.time()
+    libs = collect_nexter_libs(paths.NATIVE_LIBS)
     arm_new = os.path.join(tmp, 'arm_new.apk')
     n = 0
     with zipfile.ZipFile(arm_src) as zin, zipfile.ZipFile(arm_new, 'w', zipfile.ZIP_STORED) as zout:
-        for info in zin.infolist():
-            if info.filename.startswith('META-INF/') or info.filename in DROP_ENTRIES:
+        infos = zin.infolist()
+        keep, stale, ordered = arm_plan([i.filename for i in infos], [name for name, _ in libs])
+        keep_set = set(keep)
+        for info in infos:
+            if info.filename not in keep_set:
                 continue
             align = ALIGN_SO if info.filename.endswith('.so') else ALIGN_REST
             zi = aligned_info(zout, info.filename, info.date_time, align)
@@ -177,6 +278,16 @@ def build_arm(arm_src, data, tmp, verify):
             else:
                 with zin.open(info.filename) as src, zout.open(zi, 'w') as dst:
                     shutil.copyfileobj(src, dst, 1 << 22)
+        # 新条目用固定时间戳：同一份输入重复构建得到同一份 arm_new.apk
+        blobs = dict(libs)
+        for name in ordered:
+            zi = aligned_info(zout, NEXTER_DIR + name, (1980, 1, 1, 0, 0, 0), ALIGN_NATIVE)
+            zi.external_attr = 0o644 << 16
+            zout.writestr(zi, blobs[name])
+    if stale:
+        print('[repack] 丢弃旧可选库: ' + ', '.join(stale))
+    if ordered:
+        print('[repack] + 可选库: ' + ', '.join(ordered))
     if not n:
         sys.exit('arm split has no ' + ARM_ENTRY)
     with zipfile.ZipFile(arm_new) as chk:

@@ -16,16 +16,6 @@ if(!globalThis.labRes){
   var DIR='/sdcard/Android/data/com.activision.callofduty.wzm310x/files/';
   var libc=Process.getModuleByName('libc.so');
   var B=Process.getModuleByName('libgame.so').base;
-  function cfn(n,r,a){return new NativeFunction(libc.getExportByName(n),r,a);}
-  var c_access=cfn('access','int',['pointer','int']);
-  var c_mkdir=cfn('mkdir','int',['pointer','int']);
-  var c_rename=cfn('rename','int',['pointer','pointer']);
-  var c_stat=cfn('stat','int',['pointer','pointer']);
-  function exists(p){try{return c_access(Memory.allocUtf8String(p),0)===0;}catch(e){return false;}}
-  function readText(p){try{return File.readAllText(p);}catch(e){return null;}}
-  function readJSON(p){var t=readText(p);if(t===null)return null;try{return JSON.parse(t);}catch(e){return null;}}
-  function writeFile(p,data){var t=p+'.tmp';var f=new File(t,'wb');f.write(data);f.flush();f.close();if(c_rename(Memory.allocUtf8String(t),Memory.allocUtf8String(p))!==0)throw Error('rename failed: '+p);}
-  function mkdirs(file){var parts=file.split('/'),p='';for(var i=1;i<parts.length-1;i++){p+='/'+parts[i];try{c_mkdir(Memory.allocUtf8String(p),0x1f8);}catch(e){}}}
   function luaQuote(s){
    return '"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/[\x00-\x1f\x7f]/g,function(c){var h=c.charCodeAt(0).toString(10);while(h.length<3)h='0'+h;return '\\'+h;})+'"';
   }
@@ -59,6 +49,10 @@ if(!globalThis.labRes){
    var set=new NativeFunction(cm.wzm_set,'void',['int','pointer']);
    var pop=new NativeFunction(cm.wzm_pop,'int',['pointer','int']);
    var stat=new NativeFunction(cm.wzm_stat,'int',['int']);
+   /* JavaBridge 线程会直接调这两个方法；otherwzm 与之前稳定版本都用 replaceFast。
+      换回 replace 会把 original 变成 Frida 的 trampoline，原指针只存进 native cell 不 root JS 对象，
+      实测 14s 后 JavaBridge 线程在 CModule 页执行到非法指令（pc 0x7c357d38a0）。
+      replaceFast 的原函数是常驻代码，空 orig 窗口由 C 的 wait_orig 挡住。 */
    cells.orig_query.writePointer(Interceptor.replaceFast(QUERY,cm.query));
    cells.orig_post.writePointer(Interceptor.replaceFast(POST,cm.post));
    R.bridge={cm:cm,cells:cells,set:set,pop:pop,stat:stat,buf:Memory.alloc(SLOT)};
@@ -77,10 +71,16 @@ if(!globalThis.labRes){
   }
   function flushLua(evalFn){
    if(!evalFn)return;
-   /* UI Lua VM 重建后 _G.ProjectWZMResActive 会丢；R.activeSent 只是上一次的值，不能当
-      “当前 VM 写过”的凭据。页面开着就每拍幂等 rawset 一次。 */
-   if(R.active||R.activeSent!==R.active){
-    if(evalFn('rawset(_G,"ProjectWZMResActive",'+(R.active?'true':'false')+')'))R.activeSent=R.active;
+   /* UI Lua VM 重建后 _G.ProjectWZMResActive 会丢。基线每次重建都更新 labVmAt，所以以
+      (值, VM 代次) 作凭据：同一 VM 稳态不再每拍 loadstring 编译同一个 rawset。 */
+   const vm=Number(globalThis.labVmAt||0);
+   const ad=globalThis.labResAD;
+   const want=R.active||!!(!R.inMatch&&ad&&ad.wantsContent&&ad.wantsContent());
+   if(want?(R.activeSent!==true||R.activeVm!==vm):R.activeSent!==false){
+    if(evalFn('rawset(_G,"ProjectWZMResActive",'+(want?'true':'false')+')')){
+     R.activeSent=want;
+     if(want)R.activeVm=vm;
+    }
    }
    /* ProjectWZMResCmd 是单槽：一拍只有 resTick 读一次。一次发多条会被下一条覆盖，
       所以一拍只送队首，其余留下拍。 */
@@ -100,7 +100,7 @@ if(!globalThis.labRes){
    else if(v==='remove'){R.omapDirty=true;setTimeout(function(){try{if(om.remove)om.remove(ref);}catch(e){noteError('omap-remove',e);}},0);}
   }
   function updateOmap(){
-   var om=globalThis.labOmInstall;if(!om)return;
+   var om=globalThis.labOmInstall;if(!om){R.omapDirty=false;return;}
    try{R.omap=om.state();}catch(e){noteError('omap-state',e);}
    R.omapDirty=false;
   }
@@ -111,6 +111,7 @@ if(!globalThis.labRes){
    else if(o.a==='name'){var nm=cleanName(o.v);if(nm)queueLua('name:'+nm);}
    else if(o.a==='alldl'){if(globalThis.labResAD&&globalThis.labResAD.cmd)globalThis.labResAD.cmd(String(o.v==null?'':o.v));}
    else if(o.a==='omap')omapCmd(String(o.v==null?'':o.v),String(o.ref==null?'':o.ref));
+   else if(o.a==='gdrv'){var gd=globalThis.__wzmGD;if(gd&&gd.cmd)gd.cmd(String(o.v==null?'':o.v),String(o.id==null?'':o.id));}
    /* opened：页面已打开。状态只在选项窗口轮询时取，避免启动期空转访问 CDNI。 */
   }
   function drainPosts(){
@@ -130,24 +131,36 @@ if(!globalThis.labRes){
    try{if(globalThis.labResAD&&globalThis.labResAD.state)ad=globalThis.labResAD.state();}catch(e){ad=null;}
    var set=null;
    if(R.md!==null&&R.md!==undefined)set={map_detail_dl:(Number(R.md)===0?'0':'1')};
-   return {ready:!!R.ready,menu:!!R.menu,content:R.content||null,name:R.name||'',set:set,alldl:ad,omap:R.omap||null};
+   var gd=globalThis.__wzmGD&&globalThis.__wzmGD.state?globalThis.__wzmGD.state():null;
+   return {ready:!!R.ready,menu:!!R.menu,content:R.content||null,name:R.name||'',set:set,alldl:ad,omap:R.omap||null,gdrv:gd};
   }
   function bridgeJson(){try{return JSON.stringify(stateSnapshot());}catch(e){noteError('state-json',e);return R.lastState||'null';}}
 
+  /* The native lock covers both page ownership and queued commands. A fresh query wakes
+     the bridge. VM changes must still publish readiness and arm the content server. */
+  function idle(){
+   var ad=globalThis.labResAD;
+   return R.activeSent===false && R.ready && !!globalThis.labBooted &&
+     (R.inMatch || !(ad && ad.needsPump && ad.needsPump())) &&
+     R.inMatch===(globalThis.labInMatch===1) && (R.menu||R.inMatch) && R.vm===globalThis.labVmAt &&
+     !R.pending.length && !R.omapDirty && !R.omapScheduled && bstat(6)===1;
+  }
   function pump(luaJson,evalFn){
+   R.vm=globalThis.labVmAt;R.inMatch=globalThis.labInMatch===1;
    var q=bstat(0),closed=bstat(3),now=Date.now();
    if(q!==R.lastQ){R.lastQ=q;R.lastQAt=now;}
    R.active=!!(R.bridge&&q>0&&closed===0&&(now-R.lastQAt<10000));
-   if(luaJson){
+   if(luaJson && luaJson!==R.luaJson){
     try{
      var j=JSON.parse(luaJson);
+     R.luaJson=luaJson;
      R.content=(j&&j.content)||null;
      R.menu=!!(j&&j.menu);
      R.md=(j&&j.set&&j.set.map_detail_dl!==undefined&&j.set.map_detail_dl!==null)?Number(j.set.map_detail_dl):null;
      R.name=cleanName(j&&j.name!==undefined?j.name:globalThis.labPlayerName);
     }catch(e){noteError('lua-json',e);}
-   }else{
-    R.content=null;R.menu=false;R.md=null;
+   }else if(!luaJson){
+    R.luaJson=null;R.content=null;R.menu=false;R.md=null;
    }
    R.ready=!!globalThis.labBooted;
    try{drainPosts();}catch(e){noteError('posts',e);}
@@ -167,9 +180,9 @@ if(!globalThis.labRes){
   }
 
   return {
-   pump:pump,
+   pump:pump,idle:idle,
    sendLua:queueLua,
-   view:function(){return {ready:!!R.ready,menu:!!R.menu,content:R.content||null,dir:DIR};},
+   view:function(){return {ready:!!R.ready,menu:!!R.menu,content:R.content||null,dir:DIR,pageOpen:!!R.active};},
    state:function(){return stateSnapshot();},
    paths:{dir:DIR,bridgeErr:R.bridgeErr}
   };

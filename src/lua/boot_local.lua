@@ -50,26 +50,31 @@ end)
 -- the menu drives itself from the UI root timer.
 do
  if not rawget(_G,"__labBeatOn") then
+  local beat
+  local function onBeat() local b=rawget(_G,"__labBeat") if type(b)=="function" then b() end end
+  local function setDone(w,fn) w.onComplete=fn return true end
   local function arm()
    local r=rawget(_G,"LUI")
    r=r and r.primaryRoot
    if r==nil then return false end
-   return pcall(function() r:Wait(600).onComplete=function() local b=rawget(_G,"__labBeat") if type(b)=="function" then b() end end end)
+   local ok,w=pcall(r.Wait,r,600)
+   if not ok or w==nil then return false end
+   return pcall(setDone,w,onBeat)
   end
-  local beat
   beat=function()
    rawset(_G,"__labBeatCount",(rawget(_G,"__labBeatCount") or 0)+1)
-   pcall(function()
-    local f=rawget(_G,"__labTick")
-    if type(f)=="function" then f() end
-   end)
+   local f=rawget(_G,"__labTick")
+   if type(f)=="function" then pcall(f) end
    if not arm() then
     pcall(function()
      local fm=LUI.FlowManager
      local flow=fm.GetFlowManager(LUI.primaryRoot)
      local top=fm.GetStackTop(flow)
      local m=top and top.menu
-     if m then m:Wait(600).onComplete=beat end
+     if m then
+      local ok,w=pcall(m.Wait,m,600)
+      if ok and w then pcall(setDone,w,onBeat) end
+     end
     end)
    end
   end
@@ -77,6 +82,7 @@ do
   if arm() then rawset(_G,"__labBeatOn",true) end
  end
 end
+-- LAB_UI_PREPARE_END
 -- 原生函数按哈希前缀取，统一走 core 的缓存（命中后一次 rawget 复核，不再 pairs 全表）。
 -- 取不到仍然抛：调用方拿不到函数时的行为不变。
 local function native(t,h) local v=Lab.fn(t,h) if v==nil then error("Missing native "..h) end return v end

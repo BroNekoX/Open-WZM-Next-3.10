@@ -109,7 +109,7 @@ Lab.lanGuardTick=function(top)
   else lanGuardDirty=0 end
  else lanGuardDirty=0 end
 end Lab.lobbyKeepTick=function()
- lkInstall()
+  lkInstall()
   if lkWaitAt then
    if not lkInGame() or not lkMatchOver() then
     lkWaitAt=nil
@@ -135,29 +135,63 @@ local lanRoomLastCheck,lanRoomSeenAt,lanRoomSeenSig,lanRoomOpenAt=-1,0,'',0
 -- 角色以 activeParty 的 memberIndex 0 / isMyPlayer 为准（otherwzm gfx.txt lobbyRole）：
 -- ProjectWZMLanHosting 在换 UI VM 后会掉，lanCanRespond 又可能在 join 后短暂还是 1；
 -- 只看这两个标志时，房主可能被盖成 guest 房间、guest 可能被盖成 host 房间。
-local function lanRoomRoster()
+-- activeParty 的 DataSource 句柄只跟 UI VM 的全局模型绑定：按 (成员,字段) 复用句柄，
+-- 不再每拍为 19 个成员重新拼名字并 new 对象；模型表换了就整批作废。
+local rosterModel, rosterHandles = nil, nil
+local rosterAt, rosterN, rosterSeatHost = -1, 0, nil
+local function rosterMember(i, field)
+ local M = LUI.DataSourceInGlobalModel
+ if type(M) ~= 'table' or type(M.new) ~= 'function' then return nil end
+ if M ~= rosterModel then rosterModel, rosterHandles = M, {} end
+ local k = i .. ':' .. field
+ local h = rosterHandles[k]
+ if h == nil then
+  local ok, v = pcall(M.new, 'alwaysLoaded.activeParty.members.' .. i .. '.' .. field)
+  if not ok or v == nil then return nil end   -- 未就绪不记失败，等下一拍重试
+  h = v
+  rosterHandles[k] = h
+ end
+ return h
+end
+local function rosterGet(i, field)
+ local h = rosterMember(i, field)
+ if h == nil then return nil end
+ local ok, v = pcall(h.GetValue, h, 0)
+ if ok then return v end
+ rosterHandles[i .. ':' .. field] = nil   -- 旧句柄失效：下次重建，不能永久负缓存
+ return nil
+end
+local function lanRoomRosterRaw()
  local n,seatHost=0,nil
- pcall(function()
-  local c=tonumber(Lobby.GetCurrentNumLobbyMembers(0)) or 0
-  local ds=LUI.DataSourceInGlobalModel
-  for i=0,math.min(c,18)-1 do
-   local x=0
-   pcall(function() x=tonumber(ds.new('alwaysLoaded.activeParty.members.'..i..'.xuid'):GetValue(0)) or 0 end)
-   if x>4294967296 then
-    n=n+1
-    if seatHost==nil then
-     local idx=nil
-     pcall(function() idx=tonumber(ds.new('alwaysLoaded.activeParty.members.'..i..'.memberIndex'):GetValue(0)) end)
-     if idx==0 then
-      local mine=nil
-      pcall(function() mine=ds.new('alwaysLoaded.activeParty.members.'..i..'.isMyPlayer'):GetValue(0) end)
-      if mine==true or mine==1 then seatHost=true
-      elseif mine==false or mine==0 then seatHost=false end
-     end
+ local c=tonumber(Lobby.GetCurrentNumLobbyMembers(0)) or 0
+ for i=0,math.min(c,18)-1 do
+  local x=tonumber(rosterGet(i,'xuid')) or 0
+  if x>4294967296 then
+   n=n+1
+   if seatHost==nil then
+    local idx=tonumber(rosterGet(i,'memberIndex'))
+    if idx==0 then
+     local mine=rosterGet(i,'isMyPlayer')
+     if mine==true or mine==1 then seatHost=true
+     elseif mine==false or mine==0 then seatHost=false end
     end
    end
   end
- end)
+ end
+ return n,seatHost
+end
+local function lanRoomRosterNow()
+ local ok,n,seatHost=pcall(lanRoomRosterRaw)
+ if not ok then return 0,nil end
+ return n,seatHost
+end
+-- gate / lobbykeep / sidekeep / room tick 会在同一秒内重复问 role。成员扫描最多 19 人 ×
+-- 3 次 DataSource 读，按秒缓存；start/create 的安全判定用 lanRoomRole(true) fresh 读。
+local function lanRoomRoster()
+ local now=os.time()
+ if now==rosterAt then return rosterN,rosterSeatHost end
+ local n,seatHost=lanRoomRosterNow()
+ rosterAt,rosterN,rosterSeatHost=now,n,seatHost
  return n,seatHost
 end
 local function lanRoomHostFlag()
@@ -166,16 +200,20 @@ local function lanRoomHostFlag()
  if ph==false then return false end
  local st=rawget(_G,'ProjectWZMLanState')
  if type(st)=='table' and (st.hosting==true or st.hosting==1) then return true end
- local h=false
- pcall(function() h=Lobby.AreWePrivatePartyHost and Lobby.AreWePrivatePartyHost() or false end)
- return h==true
+ -- A local private party also has a host. Only the LAN bridge or a multiplayer roster
+ -- establishes a network room, including during the first tick of a new UI VM.
+ return false
 end
-local function lanRoomRole()
- local n,seatHost=lanRoomRoster()
+local function lanRoomRole(fresh)
+ local n,seatHost
+ if fresh then n,seatHost=lanRoomRosterNow() else n,seatHost=lanRoomRoster() end
  local host
  if n>1 and seatHost~=nil then host=seatHost else host=lanRoomHostFlag() end
  if host then return 'host',n end
  if n>1 then return 'guest',n end
+ -- 局内新 VM 常没有前台 roster；桥保存的 guest 身份只在原生 party 结束或主动退出后清除。
+ local ls=rawget(_G,'ProjectWZMLanState')
+ if type(ls)=='table' and tonumber(ls.lanRevision) and tonumber(ls.lanGuest)==1 then return 'guest',n end
  return 'solo',n
 end
 rawset(_G,'ProjectWZMLanRole',lanRoomRole)
@@ -270,16 +308,41 @@ do local c=rawget(_G,'__labClickLog')
 -- waiting-ui-libraries:FrontEndScene（真机日志：match-start 后 9 s pump-lost，再也没恢复，
 -- 之后引擎受控退出）。用 CONDITIONS.InGame 证明在局内时不再等前台库，也不重跑大厅引导
 -- （那段会直接调 FrontEndScene），只装一个最小泵让桥不再判丢。
-do
+-- LAB_UI_TARGET_BEGIN
+local function labUiTarget(checkMenu,matchHint)
  local C=rawget(_G,'CONDITIONS')
- -- 权威判断是 CONDITIONS.InGame()：桥持久化的 __labInMatch 只增不减，回大厅后会把新 VM 误判成
- -- 局内 → 装最小泵（只留 HUD）、不恢复大厅页面（真机：退局回大厅后模式按钮不生效、人物不显示，
- -- 直到下一次引擎重建 VM 才恢复）。InGame() 可调用时以它为准，true/false 两个方向都覆盖。
- local inMatch=(rawget(_G,'__labInMatch')==1)
+ local inMatch=matchHint or rawget(_G,'__labInMatch')==1
  if type(C)=='table' and type(C.InGame)=='function' then
   local ok,v=pcall(C.InGame)
   if ok then inMatch=v end
  end
+ if rawget(_G,'FrontEndScene')==nil and inMatch then return 'match' end
+  local B=rawget(_G,'MenuBuilder') local O=rawget(_G,'OPERATOR')
+  local P=rawget(_G,'PLAYER_DATA') local L=rawget(_G,'LUI')
+  local missing
+  if type(B)~='table' or type(B.BuildRegisteredType)~='function' then missing='MenuBuilder.BuildRegisteredType' end
+  if not missing and (type(O)~='table' or type(O.GetAllOperatorsDataTable)~='function') then missing='OPERATOR.GetAllOperatorsDataTable' end
+  if not missing and (type(P)~='table' or P.IO==nil) then missing='PLAYER_DATA.IO' end
+  if not missing and rawget(_G,'FrontEndScene')==nil then missing='FrontEndScene' end
+  if not missing and (type(L)~='table' or L.primaryRoot==nil) then missing='LUI.primaryRoot' end
+ if missing then return 'waiting-ui-libraries:'..missing end
+ if checkMenu then
+  local lab=rawget(_G,'ProjectWZMLocalCustomization')
+  if not lab or not lab.autoReady then
+   local fm=L.FlowManager
+   if not fm or not fm.GetFlowManager or not fm.GetStackTop then return 'waiting-ui-libraries:FlowManager' end
+   local flow=fm.GetFlowManager(L.primaryRoot)
+   local top=flow and fm.GetStackTop(flow)
+   if not top or top.name~='MainMenuMobile' then return 'waiting-mobile-boot' end
+  end
+ end
+ return 'lobby'
+end
+-- LAB_UI_TARGET_END
+do
+ local target=labUiTarget()
+ if target~='match' and target~='lobby' then return target end
+ local inMatch=target=='match'
 if inMatch and rawget(_G,'FrontEndScene')==nil then
   local function hudWanted()
    local v=tonumber(rawget(_G,'ProjectWZMHudConsole'))
@@ -288,12 +351,12 @@ if inMatch and rawget(_G,'FrontEndScene')==nil then
    local g=type(ss)=='table' and ss.gfx
    return type(g)=='table' and tonumber(g.i_hud_style)==1
   end
+  local function noteOnce(k,v)
+   if rawget(_G,'__labHudState')~=k then rawset(_G,'__labHudState',k) rawset(_G,'__labHudNote',v) end
+  end
   local function hudTick()
    local L=rawget(_G,'LUI')
    local HM=type(L)=='table' and L.HudManager or nil
-   local function noteOnce(k,v)
-    if rawget(_G,'__labHudState')~=k then rawset(_G,'__labHudState',k) rawset(_G,'__labHudNote',v) end
-   end
    if type(HM)~='table' or type(HM.CreateHud)~='function' then noteOnce('no-hm','no-hm') return end
    local want=hudWanted()
    if not want then noteOnce('w0','w=0') return end
@@ -321,10 +384,24 @@ if inMatch and rawget(_G,'FrontEndScene')==nil then
     pcall(function() hm:CloseHud() hm:CreateHud() end)
    end
   end
+  local saved=rawget(_G,'ProjectWZMSavedSettings')
+  local keyboard=type(saved)=='table' and type(saved.gfx)=='table' and tonumber(saved.gfx.keyboard_mouse)==1
+  local lastMenu
   if type(rawget(_G,'__labPump'))~='function' then
    rawset(_G,'__labPump',function()
+    local loading=rawget(_G,'__labLoadingTick')
+    if loading and loading(false) then rawset(_G,'__labLoadingTick',nil) end
     pcall(hudTick)
     if type(Lab.lobbyKeepTick)=='function' then pcall(Lab.lobbyKeepTick) end
+    -- Named menus take input away from the synthetic pad. The gameplay HUD has no stack name.
+    if keyboard then
+     Lab.frame()
+     local ok,top=Lab.top()
+     if ok then
+      local open=not not (top and top.name)
+      if open~=lastMenu then lastMenu=open return open and 'kbm-menu:1' or 'kbm-menu:0' end
+     end
+    end
     local n=rawget(_G,'__labHudNote')
     if n~=nil then rawset(_G,'__labHudNote',nil) return 'hud:'..tostring(n) end
     return nil
@@ -334,20 +411,7 @@ if inMatch and rawget(_G,'FrontEndScene')==nil then
   return 'boot-ok:in-match'
 end
 end
--- 4.2: 本块只在引导阶段执行；引导完成后 __labPump 接管，主体不再重跑。
--- 就绪判断放最前面：UI VM 建好得比 UI 库早，库没齐时这一拍只花 5 次 rawget，
--- 不再每次重跑整段引导体（真机上重跑一次 60~80 ms）。
-do
-  local B=rawget(_G,'MenuBuilder') local O=rawget(_G,'OPERATOR')
-  local P=rawget(_G,'PLAYER_DATA') local L=rawget(_G,'LUI')
-  local missing
-  if type(B)~='table' or type(B.BuildRegisteredType)~='function' then missing='MenuBuilder.BuildRegisteredType' end
-  if not missing and (type(O)~='table' or type(O.GetAllOperatorsDataTable)~='function') then missing='OPERATOR.GetAllOperatorsDataTable' end
-  if not missing and (type(P)~='table' or P.IO==nil) then missing='PLAYER_DATA.IO' end
-  if not missing and rawget(_G,'FrontEndScene')==nil then missing='FrontEndScene' end
-  if not missing and (type(L)~='table' or L.primaryRoot==nil) then missing='LUI.primaryRoot' end
- if missing then return 'waiting-ui-libraries:'..missing end
-end
+-- LAB_UI_MATCH_END
 -- 回大厅等引擎重建前端时，桥会每 300~600 ms 重调一次引导体；初始化早已完成，只差
 -- ensureLobby 下一次返回 map-choice-ready。走下面的短路径，不重跑整段引导（实测每次 60~110 ms）。
 do

@@ -11,7 +11,7 @@ void on_enter(GumInvocationContext *ic) {
   int w = sk_cell[0];
   if (w != 1 && w != 2) return;
   char *p = (char *)sk_party;
-  if (!*(volatile char *)(p + 0x51ec9)) return;
+  if (!*(volatile char *)(p + 0x51ec9) || !*(volatile char *)(p + 0x51ec8)) return;
   int t = *(volatile int *)(p + 0x22e0);
   if (t == w || (t != 0 && t != 1 && t != 2)) return;
   ((setfn)sk_set)(p, 0, w);

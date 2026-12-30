@@ -13,48 +13,116 @@
 
 -- 只读 roster；与 lab_page.lua 原 lanPlayers 的过滤规则一致（xuid<2^32 是人机）。
 -- 返回名字/房主标志/自己/方阵（team: 1 战术核心、2 特别小组、0 未分配）。
-local function partLanRoomRoster(lab)
-  local list = {}
+-- out 只在 refresh 内部传：复位同一张缓冲里的条目表，避免每拍重建玩家行表；
+-- 不传 out 的公开调用仍返回一张全新的表（条目也是新的），与旧语义一致。
+-- 房间页每秒 refresh 一次；DataSource 对象与路径串缓存复用，去掉每拍 5×N 个
+-- ds.new() + pcall 闭包（reverse/engine/deep2/cpu-perf-deep.md §3.3：泵内 Lua 调用贵）。
+-- 缓存按 ds 表身份失效；某个 GetValue 抛错只清这一条，下一拍重建，与原来逐项 pcall 同义。
+-- 整个页面是同一个 chunk，不能再加 chunk 级 local（Lua 5.1 上限 200），缓存挂在模块表 M。
+M._lanRoomRosterCache = { ds = {}, empty = {} }
+local function partLanRoomRoster(lab, out)
+  local list = out or {}
+  local rc = M._lanRoomRosterCache
+  local count = 0
   local n = 0
   if type(Lobby) == 'table' and type(Lobby.GetCurrentNumLobbyMembers) == 'function' then
-    pcall(function() n = tonumber(Lobby.GetCurrentNumLobbyMembers(0)) or 0 end)
+    local ok, v = pcall(Lobby.GetCurrentNumLobbyMembers, 0)
+    if ok then n = tonumber(v) or 0 end
   end
   local ds = type(LUI) == 'table' and LUI.DataSourceInGlobalModel or nil
   if type(ds) == 'table' and type(ds.new) == 'function' then
+    local paths = rc.paths
+    local getv = rc.get
+    local cache = rc.ds
+    if rc.dsOwner ~= ds then
+      rc.dsOwner = ds
+      for k in pairs(cache) do cache[k] = nil end
+    end
+    local meName = tostring(rawget(_G, 'ProjectWZMLabPlayerName') or '')
     for i = 0, math.min(n, 18) - 1 do
-      local name, idx, xuid, mine, team
-      pcall(function() name = ds.new('alwaysLoaded.activeParty.members.' .. i .. '.gamertag'):GetValue(0) end)
-      pcall(function() idx = tonumber(ds.new('alwaysLoaded.activeParty.members.' .. i .. '.memberIndex'):GetValue(0)) end)
-      pcall(function() xuid = tonumber(ds.new('alwaysLoaded.activeParty.members.' .. i .. '.xuid'):GetValue(0)) end)
-      pcall(function() mine = ds.new('alwaysLoaded.activeParty.members.' .. i .. '.isMyPlayer'):GetValue(0) end)
-      pcall(function() team = tonumber(ds.new('alwaysLoaded.activeParty.members.' .. i .. '.team'):GetValue(0)) end)
-      name = tostring(name or ''):gsub('%(.*$', '')
-      if xuid and xuid < 4294967296 then name = '' end
-      if name ~= '' and not name:find('xhash', 1, true) and name:sub(1, 1) ~= '@' then
-        local meName = tostring(rawget(_G, 'ProjectWZMLabPlayerName') or '')
-        list[#list + 1] = { name = name, host = (idx == 0), me = (mine == true) or (meName ~= '' and name == meName),
+      local p = paths[i]
+      local xuid = tonumber(getv(ds, cache, p[3]))
+      if not (xuid and xuid < 4294967296) then
+        local name = tostring(getv(ds, cache, p[1]) or ''):gsub('%(.*$', '')
+        if name ~= '' and not name:find('xhash', 1, true) and name:sub(1, 1) ~= '@' then
+          local idx = tonumber(getv(ds, cache, p[2]))
+          local mine = getv(ds, cache, p[4])
+          local team = tonumber(getv(ds, cache, p[5]))
+          local isMe = (mine == true) or (meName ~= '' and name == meName)
+          local isHost = (idx == 0)
+          count = count + 1
+          local it = list[count]
+          if it then
+            it.name, it.host, it.me = name, isHost, isMe
+            it.idx, it.xuid, it.team = idx, xuid, team
+          else
+            list[count] = { name = name, host = isHost, me = isMe,
                             idx = idx, xuid = xuid, team = team }
+          end
+        end
       end
     end
   end
-  if #list == 0 then
+  if count == 0 then
     local nm = tostring(rawget(_G, 'ProjectWZMLabPlayerName') or '')
     if nm == '' and type(Lobby) == 'table' and type(Lobby.GetLobbyHostGamertag) == 'function' then
-      pcall(function() nm = tostring(Lobby.GetLobbyHostGamertag(0) or '') end)
+      local ok, v = pcall(Lobby.GetLobbyHostGamertag, 0)
+      if ok then nm = tostring(v or '') end
     end
     if nm:find('xhash', 1, true) or nm:sub(1, 1) == '@' then nm = '' end
     if nm == '' then nm = '你' end
     local st = rawget(_G, 'ProjectWZMLanState')
     local host = rawget(_G, 'ProjectWZMLanHosting') == true or
                  (type(st) == 'table' and (st.hosting == true or st.hosting == 1))
-    list[1] = { name = nm, host = host, me = true, idx = 0, team = tonumber(lab and lab.side) }
+    local team = tonumber(lab and lab.side)
+    count = 1
+    local it = list[1]
+    if it then
+      it.name, it.host, it.me = nm, host, true
+      it.idx, it.xuid, it.team = 0, nil, team
+    else
+      list[1] = { name = nm, host = host, me = true, idx = 0, team = team }
+    end
   end
-  table.sort(list, function(a, b)
-    if a.host ~= b.host then return a.host == true end
-    return (tonumber(a.idx) or 999) < (tonumber(b.idx) or 999)
-  end)
+  for i = count + 1, #list do list[i] = nil end
+  table.sort(list, rc.less)
   return list
 end
+
+M._lanRoomRosterCache.value = function(dsObj) return dsObj:GetValue(0) end
+
+M._lanRoomRosterCache.get = function(ds, cache, path)
+  local d = cache[path]
+  if d == nil then
+    local ok, v = pcall(ds.new, path)
+    if not ok or v == nil then return nil end
+    d = v
+    cache[path] = d
+  end
+  local ok, v = pcall(M._lanRoomRosterCache.value, d)
+  if not ok then
+    cache[path] = nil
+    return nil
+  end
+  return v
+end
+
+M._lanRoomRosterCache.less = function(a, b)
+  if a.host ~= b.host then return a.host == true end
+  return (tonumber(a.idx) or 999) < (tonumber(b.idx) or 999)
+end
+
+M._lanRoomRosterCache.init = function()
+  local paths = {}
+  for i = 0, 17 do
+    local p = 'alwaysLoaded.activeParty.members.' .. i .. '.'
+    paths[i] = { p .. 'gamertag', p .. 'memberIndex', p .. 'xuid',
+                 p .. 'isMyPlayer', p .. 'team' }
+  end
+  M._lanRoomRosterCache.paths = paths
+end
+M._lanRoomRosterCache.init()
+
 M.lanRoomRoster = partLanRoomRoster
 
 function M.buildRoom(parent)
@@ -74,6 +142,11 @@ function M.buildRoom(parent)
   local role = 'solo'
   local leaving = false
   local startBtn, leaveBtn, gearBtn, waitLbl
+  local sideButtons = {}
+  local sideAskWant, sideAskKey, sideAskN = nil, nil, 0
+  local rosterBuf, teamSigBuf, sigParts = {}, {}, {}
+  local rowCache, rowShown, sideShown = {}, {}, {}
+  local startShown, waitShown, leaveShown = false, false, nil
 
   -- 整屏底。nativeBase 保留的 mobilegmsmenu 部件盖不住这里；我们自己的标题画在底上。
   mkTile(menu, -1090, -470, 2180, 900, C_PANEL, 0.94)
@@ -108,6 +181,7 @@ function M.buildRoom(parent)
     rowTeam[i] = mkLabel(box, '', 450, y + 1, 230, 36, 17, C_DIM, LUI.Alignment.Left)
     rowTag[i]  = mkLabel(box, '', 730, y + 1, 250, 36, 17, C_DIM, LUI.Alignment.Right)
     setVisible(box, false)
+    rowShown[i] = false
     rowBoxes[i] = box
   end
 
@@ -134,7 +208,7 @@ function M.buildRoom(parent)
       return true
     end)
     menu:addElement(e)
-    return e, t
+    return e, t, fill
   end
 
   -- 找原生 main menu 上的 tab3（已验证：press 后 top.name == MobileCustomizationHub）。
@@ -158,41 +232,71 @@ function M.buildRoom(parent)
     return nil
   end
 
-  local function openGear()
+  -- 房主/guest 都从当前 MainMenu 上找原生入口（配装 tab3 / 游戏设置 SettingsButton）。
+  local function mainMenuNow()
     local fm = LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
-    local mainMenu = nil
     for _, mi in ipairs(fm.menuInfoStack or {}) do
-      if mi.name == 'MainMenuMobile' and mi.menu then mainMenu = mi.menu break end
+      if mi.name == 'MainMenuMobile' and mi.menu then return mi.menu end
     end
-    if not mainMenu then
-      -- labmodeselect 打开后 MainMenu 不在 menuInfoStack 了（栈里只有本页），但选择卡控件还活着；
-      -- 沿它往上走回原 MainMenu 树，tabNavigator/tab3 仍可 processEvent。
-      local anchor = lab.mapChoiceButton or rawget(_G, 'ProjectWZMModeCard')
-      if anchor then
-        local root = anchor
-        for _ = 1, 12 do
-          local ok, p = pcall(function() return root:getParent() end)
-          if not ok or not p then break end
-          root = p
-        end
-        mainMenu = root
+    -- labmodeselect 打开后 MainMenu 不在 menuInfoStack 了（栈里只有本页），但选择卡控件还活着；
+    -- 沿它往上走回原 MainMenu 树，tabNavigator/tab3 仍可 processEvent。
+    local anchor = lab.mapChoiceButton or rawget(_G, 'ProjectWZMModeCard')
+    if anchor then
+      local root = anchor
+      for _ = 1, 12 do
+        local ok, p = pcall(function() return root:getParent() end)
+        if not ok or not p then break end
+        root = p
       end
+      return root
     end
-    local nav = mainMenu and findDeep(mainMenu, 'tabNavigator', 0)
-    local gear = nav and findDeep(nav, 'tab3', 0)
-    if not gear then
-      rawset(_G, 'ProjectWZMPageError', 'lanroom:gear-widget-missing')
-      pcall(function() hintLine:setText('未找到原生配装入口（请返回大厅后重试）') end)
+  end
+
+  local function pressMainWidget(whereId, widgetId)
+    local mainMenu = mainMenuNow()
+    local nav = mainMenu and (whereId and findDeep(mainMenu, whereId, 0) or mainMenu)
+    local w = nav and findDeep(nav, widgetId, 0)
+    if not w then
+      rawset(_G, 'ProjectWZMPageError', 'lanroom:widget-missing:' .. widgetId)
+      pcall(function() hintLine:setText('未找到原生入口（' .. widgetId .. '），请返回大厅后重试') end)
+      return false
+    end
+    local ok = pcall(function() w:processEvent({ name = 'button_action', controller = 0, target = w }) end)
+    if not ok then rawset(_G, 'ProjectWZMPageError', 'lanroom:press-failed:' .. widgetId) end
+    return ok
+  end
+
+  local function openGear() return pressMainWidget('tabNavigator', 'tab3') end
+  -- 与 PC hub 的「游戏设置」同一个原生 SettingsButton；退出设置后 MainMenu 与这层 overlay 都还在。
+  local function openSettings() return pressMainWidget(nil, 'SettingsButton') end
+
+  local function sideTeamTick(list, roleName, n)
+    if roleName ~= 'guest' then
+      sideAskWant, sideAskKey, sideAskN = nil, nil, 0
       return
     end
-    local ok = pcall(function() gear:processEvent({ name = 'button_action', controller = 0, target = gear }) end)
-    if not ok then rawset(_G, 'ProjectWZMPageError', 'lanroom:gear-press-failed') end
+    local cur
+    for i = 1, #list do if list[i].me then cur = tonumber(list[i].team) break end end
+    local want = (tonumber(lab.side) == 1) and 1 or 2
+    local key = n * 8 + want * 2 + (lab.sideRandom and 1 or 0)
+    if sideAskWant ~= want or sideAskKey ~= key then
+      sideAskWant, sideAskKey, sideAskN = want, key, 0
+    end
+    if cur == want then sideAskN = 0 return end
+    if (sideAskN or 0) >= 5 then return end
+    -- otherwzm sideTeamTick: guest 通过游戏自己的 party_requestTeam 向 host 请求所在队；
+    -- pinHostTeam 已封装 Engine console 调用（boot_page.lua），这里不再猜别的入口。
+    local pin = rawget(_G, '__labPinHostTeam')
+    if type(pin) == 'function' then
+      sideAskN = (sideAskN or 0) + 1
+      pcall(pin, want)
+    end
   end
 
   local function refresh()
     local st = rawget(_G, 'ProjectWZMLanState')
-    if type(st) ~= 'table' then st = {} end
-    local list = partLanRoomRoster(lab)
+    if type(st) ~= 'table' then st = M._lanRoomRosterCache.empty end
+    local list = partLanRoomRoster(lab, rosterBuf)
     local n = #list
     local roleName = nil
     local rf = rawget(_G, 'ProjectWZMLanRole')
@@ -228,7 +332,7 @@ function M.buildRoom(parent)
     if role == 'host' then
       roleTxt = '局域网房间 · 你是房主 · 等待玩家加入'
       stateTxt = '房间已开启：本机在『局域网』中应答搜索'
-      hintTxt = '其他玩家在「加入房间」搜索或输入本机 IP。人齐后点「开始游戏」。'
+      hintTxt = '其他玩家在「加入房间」搜索或输入本机 IP。多人或大逃杀选好后，人齐点「开始游戏」；加入者不要改房主的地图/难度。'
     elseif role == 'guest' then
       roleTxt = '局域网房间 · 已加入 ' .. hostName .. ' 的房间'
       stateTxt = '已加入，等待房主开始游戏'
@@ -264,11 +368,20 @@ function M.buildRoom(parent)
     end
 
     local side = (tonumber(lab.side) == 1) and '战术核心' or '特别小组'
+    local sideText = lab.sideRandom and ('随机（本次 ' .. side .. '）') or side
+    sideTeamTick(list, roleName, n)
     local hostWho = hostName
     local addr = tostring(st.ip or '--') .. ':' .. tostring(st.port or 26016)
       .. '  ·  ' .. tostring(st.kind or '--')
-    local sig = table.concat({ role, tostring(n), hostName, mapTxt, modeTxt, botsTxt, side,
-      hostWho, addr, stateTxt, hintTxt }, '|')
+    local teamSig = teamSigBuf
+    for i = 1, n do teamSig[i] = tostring(list[i].team or '') end
+    local sp = sigParts
+    sp[1], sp[2], sp[3] = role, tostring(n), hostName
+    sp[4], sp[5], sp[6] = mapTxt, modeTxt, botsTxt
+    sp[7], sp[8], sp[9] = sideText, hostWho, addr
+    sp[10], sp[11], sp[12] = stateTxt, hintTxt, table.concat(teamSig, ',', 1, n)
+    sp[13] = tostring(lab.sideRandom and 1 or 0)
+    local sig = table.concat(sp, '|', 1, 13)
     if sig == menu.__labRoomSig then return end
     menu.__labRoomSig = sig
 
@@ -282,38 +395,101 @@ function M.buildRoom(parent)
     mapLine:setText(mapTxt)
     modeLine:setText(modeTxt)
     botsLine:setText(botsTxt)
-    if role == 'host' then
-      peopleLine:setText('你的阵营：' .. side .. '  ·  玩家 ' .. n .. ' / 12')
-    else
-      peopleLine:setText('玩家：' .. n .. ' / 12')
-    end
+    peopleLine:setText('你的阵营：' .. sideText .. '  ·  玩家 ' .. n .. ' / 12')
     addrLine:setText('本机：' .. addr)
     stateLine:setText(stateTxt)
     hintLine:setText(hintTxt)
     countLabel:setText(n .. ' 名玩家')
-    setVisible(startBtn, role == 'host')
-    setVisible(waitLbl, role ~= 'host')
+    local showStart = (role == 'host') and not leaving
+    if startShown ~= showStart then
+      startShown = showStart
+      setVisible(startBtn, showStart)
+    end
+    local showWait = role ~= 'host'
+    if waitShown ~= showWait then
+      waitShown = showWait
+      setVisible(waitLbl, showWait)
+    end
     waitLbl:setText(role == 'guest' and '等待房主开始游戏…' or
       (role == 'joining' and '正在加入房间…' or '未在房间中'))
-    setVisible(leaveBtn, true)
-    if leaving then setVisible(startBtn, false) end
+    if leaveShown ~= true then
+      leaveShown = true
+      setVisible(leaveBtn, true)
+    end
+    for i = 1, #sideButtons do
+      local b = sideButtons[i]
+      local on = (b.random and lab.sideRandom) or
+                 ((not lab.sideRandom) and b.side == ((tonumber(lab.side) == 1) and 1 or 2))
+      if sideShown[i] ~= on then
+        sideShown[i] = on
+        b.fill:SetRGBFromInt(on and C_ON or C_OFF)
+        b.text:SetRGBFromInt(on and C_TXT_ON or C_TXT)
+      end
+    end
 
     for i = 1, 12 do
       local pl = list[i]
       if pl then
-        local tag = (pl.host and '房主' or '') .. ((pl.host and pl.me) and ' · ' or '') ..
-                    (pl.me and '你' or '')
+        local rc = rowCache[i]
+        if not rc then rc = {} rowCache[i] = rc end
+        if rc.name ~= pl.name then
+          rc.name = pl.name
+          rowName[i]:setText(pl.name)
+        end
         local tt = (pl.team == 1) and '战术核心' or ((pl.team == 2) and '特别小组' or '未分队')
-        rowName[i]:setText(pl.name)
-        rowTeam[i]:setText(tt)
-        rowTeam[i]:SetRGBFromInt(pl.team == 1 and 0xc98b45 or (pl.team == 2 and 0x73aee0 or C_DIM))
-        rowTag[i]:setText(tag)
-        rowTag[i]:SetRGBFromInt(pl.host and C_ON or C_DIM)
-        setVisible(rowBoxes[i], true)
-      else
+        if rc.teamTxt ~= tt then
+          rc.teamTxt = tt
+          rowTeam[i]:setText(tt)
+        end
+        local tc = (pl.team == 1) and 0xc98b45 or ((pl.team == 2) and 0x73aee0 or C_DIM)
+        if rc.teamCol ~= tc then
+          rc.teamCol = tc
+          rowTeam[i]:SetRGBFromInt(tc)
+        end
+        local tag
+        if pl.host then
+          tag = pl.me and '房主 · 你' or '房主'
+        else
+          tag = pl.me and '你' or ''
+        end
+        if rc.tag ~= tag then
+          rc.tag = tag
+          rowTag[i]:setText(tag)
+        end
+        local tgc = pl.host and C_ON or C_DIM
+        if rc.tagCol ~= tgc then
+          rc.tagCol = tgc
+          rowTag[i]:SetRGBFromInt(tgc)
+        end
+        if rowShown[i] ~= true then
+          rowShown[i] = true
+          setVisible(rowBoxes[i], true)
+        end
+      elseif rowShown[i] ~= false then
+        rowShown[i] = false
         setVisible(rowBoxes[i], false)
       end
     end
+  end
+
+  local function applySideChoice(pick)
+    if pick == 'random' then
+      math.randomseed(os.time() + math.floor((os.clock() % 1) * 1000000))
+      lab.side = (math.random(1, 2) == 1) and 1 or 2
+      lab.sideRandom = true
+    else
+      lab.side = (tonumber(pick) == 1) and 1 or 2
+      lab.sideRandom = false
+    end
+    if type(lab.rendererOptions) == 'table' then
+      lab.rendererOptions.team_side = lab.sideRandom and 0 or lab.side
+    end
+    lab.pendingSettings = true
+    rawset(_G, 'ProjectWZMHostTeam', lab.side)
+    rawset(_G, '__labSideKeepSent', nil)
+    sideAskWant, sideAskKey, sideAskN = nil, nil, 0
+    menu.__labRoomSig = nil
+    refresh()
   end
 
   local function leaveRoom()
@@ -333,6 +509,7 @@ function M.buildRoom(parent)
       -- 不补这一步主菜单就一直挂旧成员表（和 stop host 打 xstopprivatematchlobby 后同一条）。
       rawset(_G, 'ProjectWZMLanRestartPartyAt', os.time() + 1)
     end
+    startShown = false
     setVisible(startBtn, false)
     pcall(function() waitLbl:setText('正在退出房间…') end)
     pcall(function() hintLine:setText('正在离开房间，请稍候…') end)
@@ -365,6 +542,19 @@ function M.buildRoom(parent)
   waitLbl = mkLabel(menu, '等待房主开始游戏…', 560, 302, 500, 62, 28, C_ON, LUI.Alignment.Center)
   setVisible(startBtn, false)
   setVisible(waitLbl, false)
+
+  -- 右上角：与 PC hub「游戏设置」同一个原生 SettingsButton；退出后 MainMenu 和这层 overlay 都还在。
+  roomButton('lanroom_settings', '游戏设置', 830, -443, 200, 58, openSettings, 20, false)
+
+  -- 页面底部：你的阵营（PC UI 同款选项）＋ 随机。三态高亮由 refresh 画。
+  mkLabel(menu, '你的阵营', -420, 318, 150, 44, 22, C_DIM, LUI.Alignment.Left)
+  local sideOpts = { { 'random', '随 机' }, { 2, '特别小组' }, { 1, '战术核心' } }
+  for i, opt in ipairs(sideOpts) do
+    local choice = opt[1]
+    local b, t, fill = roomButton('lanroom_side_' .. tostring(choice), opt[2],
+      -255 + (i - 1) * 230, 306, 220, 84, function() applySideChoice(choice) end, 20, false)
+    sideButtons[#sideButtons + 1] = { fill = fill, text = t, random = (choice == 'random'), side = choice }
+  end
 
   refresh()
   menu.__labRoomRefresh = refresh

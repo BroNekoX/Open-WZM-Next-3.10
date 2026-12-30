@@ -26,6 +26,10 @@ do
   rawset(G,'__labCore',st)
  end
  local core={}
+ -- 每拍一次 GetStackTop 的共享 pcall 目标：存成 chunk 级函数，热路径不再新建闭包。
+ local function stackTop(fm,root)
+  return fm.GetStackTop(fm.GetFlowManager(root))
+ end
  Lab=core
 
  -- ===== 1. 一次性安装 =====
@@ -141,29 +145,30 @@ do
  -- 按码点最多 16 个。与 src/js/player_name.js / resource_manager.js 的规则一致。
  core.cleanName=function(v)
   local s=(type(v)=='string' and v) or ''
-  local o,count={},0
+  -- 纯函数：大厅每拍可能用同一个名字问；命中上次输入直接返回，不再逐字节扫描或建临时表。
+  if s==core._cnVal then return core._cnOut end
+  local count,last=0,0
   for i=1,#s do
    local c=s:byte(i)
-   if c~=nil and c>=32 and c~=127 then
-    local ch=s:sub(i,i)
-    if ch~='^' and ch~='"' and ch~='\\' then
-     if c>=128 then
-      if c>=0xC0 then
-       if count>=16 then break end
-       count=count+1
-      end
-      o[#o+1]=ch
-     else
-      if count>=16 then break end
-      count=count+1
-      o[#o+1]=ch
-     end
+   if c>=32 and c~=127 and c~=94 and c~=34 and c~=92 then
+    if c>=0xC0 then
+     if count>=16 then break end
+     count=count+1
+    elseif c<128 then
+     if count>=16 then break end
+     count=count+1
     end
+    last=i
    end
   end
-  local out=table.concat(o)
-  out=out:gsub('^ +','')
-  out=out:gsub(' +$','')
+  local out=''
+  if last>0 then
+   out=s:sub(1,last)
+   -- 只保留原实现的合法字节：控制字符/引号/尖号/反斜杠剔除，UTF-8 续字节不计数也不丢。
+   if out:find('[%z\1-\31\127"^\\]') then out=out:gsub('[%z\1-\31\127"^\\]','') end
+   if out~='' and (out:byte(1)==32 or out:byte(#out)==32) then out=out:match('^ *(.-) *$') or '' end
+  end
+  core._cnVal=s core._cnOut=out
   return out
  end
 
@@ -211,7 +216,10 @@ do
   -- frame() 由 labPump 在开头清空（boot 直调 labHookTick 时缓存本来就是空的）。
   -- 这里的 pcall 与改造前泵里那句同义：ok=false 表示引擎还没就绪，原样交给调用方判断，
   -- 不吞错（真正的异常照样向上抛到 __labPump 的 xpcall）。
-  core.frame=function() st.frame={} end
+  core.frame=function()
+   local f=st.frame
+   if f then f.ok=nil f.top=nil else st.frame={} end
+  end
   core.top=function()
    local f=st.frame
    local hit=f.top
@@ -223,7 +231,7 @@ do
     ok=true
    end
    local top=nil
-   if ok then ok,top=pcall(function() return fm.GetStackTop(fm.GetFlowManager(lui.primaryRoot)) end) end
+   if ok then ok,top=pcall(stackTop,fm,lui.primaryRoot) end
    f.ok=ok
    f.top=top or false
    return ok,top

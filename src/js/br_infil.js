@@ -30,6 +30,21 @@ if(!globalThis.labBrInfil){
      离线注册为 int 0 = 隐藏/移除撤离点；现金、购买站、买回都不受影响。 */
   const H_PLUNDER=uint64('0x98ad200418c78f99');    /* br_plunder isplunderextractionenabled() */
   const B_PLUNDER=0x2185;                          /* hash % 0x36fc */
+  const H_LOCALE=uint64('0x06beec004cdf37c0');     /* multiplayer area locale read by getlocaleid() */
+  const B_LOCALE=0x2814;                           /* hash % 0x36fc */
+  /* Static: foreign build 202612242334 registers the same script dvars offline. Contracts on phones stay off
+     (br_contracts default 0: Verdansk GSC variables reach DEV ERROR 5225 with them on). */
+  const BR_DVARS=[
+   {k:'vest_plates',h:'734001c752ad4a12',b:0x46e,v:3,str:false},
+   {k:'death_plates',h:'28d450f7f28644b7',b:0x21ff,v:3,str:false},
+   {k:'no_backpack',h:'19fae1aad58e8c50',b:0x1dc4,v:1,str:false},
+   {k:'end_splash',h:'dd208e4b059eae0f',b:0x12f3,v:1,str:false},
+   {k:'cash_goal',h:'163241713430bfed',b:0x132d,v:1000000,str:false},
+   {k:'buy_items',h:'f8e5c3daa6c01012',b:0x1db6,v:'purchases',str:true},
+   {k:'zombie_players',h:'58125dd5024d18ca',b:0x319e,v:0,str:false},
+   {k:'zombie_variant',h:'fefb45cfe22d12aa',b:0x1792,v:0,str:false}
+  ];
+  for(const d of BR_DVARS)d.hash=uint64('0x'+d.h);
   const F_GET_STR=0x1440590, F_SET_STR=0x143f1b0;  /* 字符串 dvar 取/建、设值 */
   const F_REG_INT=0x143e398, F_SET_INT=0x143e700;  /* int dvar 注册/更新、设值 */
   const FLAGS=0x00080100;                          /* 脚本 dvar flags：+0x11=1 / +0x12=8 */
@@ -39,7 +54,7 @@ if(!globalThis.labBrInfil){
   const S={strNode:null,intNode:null,scene:'',legacy:null,mode:'auto',fixed:'',
            plNode:null,plunder:'',plunderSet:false,
            map:'',file:false,done:false,fatal:false,fns:null,calls:0,matches:0,
-           why:'',lastLog:''};
+           locNode:null,locWant:0,locale:'',why:'',lastLog:'',supDone:false,supNext:0,sup:{}};
  function base(){
   /* libgame 的基址在一次进程里不会变；findModuleByName 每次都要遍历模块表，而 pump() 每拍
      都会走到这里。缓存一次即可（第一次调用时模块可能还没加载：那时不写缓存，下次再找）。 */
@@ -93,6 +108,49 @@ if(!globalThis.labBrInfil){
    if(n.add(0x15).readU8()!==type){S.fatal=true;S.why='registered-type-mismatch';return null;}
    return n;
   }
+  function applyLocale(){
+   if(!S.locNode||!S.fns)return false;
+   const v=S.locWant>0?String(S.locWant):'';
+   try{S.fns.setStr(S.locNode,strFor(v),1);S.locale=v;return true;}catch(e){S.lastLog='';logOnce('locale-set',{error:String(e).slice(0,100)});return false;}
+  }
+  /* Register only when a map actually asks for an area: 201 is Nuketown running on Hardhat, 0 clears on return. */
+  function ensureLocale(b){
+   if(S.locNode)return applyLocale();
+   if(S.locWant<=0)return true;
+   const p=walk(b,H_LOCALE,B_LOCALE);
+   if(p){
+    if(p.add(0x15).readU8()!==TYPE_STRING){logOnce('locale-type',{type:p.add(0x15).readU8()});return false;}
+    S.locNode=p;
+   }else{
+    if(b.add(NODE_COUNT).readS32()>=0x30e0){logOnce('locale-pool',{why:'pool-full'});return false;}
+    const n=S.fns.getStr(ptr(0),H_LOCALE,strFor(''));
+    if(!n||n.isNull()||n.add(0x15).readU8()!==TYPE_STRING){logOnce('locale-register',{why:'register-failed'});return false;}
+    S.locNode=n;
+   }
+   return applyLocale();
+  }
+  /* Register/adopt the offline BR support dvars once the registry is ready; never overwrite a node of another type. */
+  function ensureSupport(b){
+   if(S.supDone||!S.fns)return;
+   const wall=Date.now(); if(wall<S.supNext)return;
+   let all=true;
+   for(const d of BR_DVARS){
+    if(S.sup[d.k]==='ok'||S.sup[d.k]==='type-skip')continue;
+    try{
+     let p=walk(b,d.hash,d.b);
+     if(p){if(p.add(0x15).readU8()!==(d.str?TYPE_STRING:TYPE_INT)){S.sup[d.k]='type-skip';continue;}}
+     else{
+      if(b.add(NODE_COUNT).readS32()>=0x30e0){S.sup[d.k]='pool-full';all=false;continue;}
+      p=d.str?S.fns.getStr(ptr(0),d.hash,strFor(d.v)):S.fns.regInt(d.hash,d.v,IMIN,IMAX,FLAGS);
+     }
+     if(!p||p.isNull()){S.sup[d.k]='failed';all=false;continue;}
+     if(d.str)S.fns.setStr(p,strFor(d.v),1);else S.fns.setInt(p,d.v,1);
+     S.sup[d.k]='ok';
+    }catch(e){S.sup[d.k]='error:'+String(e).slice(0,48);all=false;}
+   }
+   if(all){S.supDone=true;S.supNext=0;}else S.supNext=Date.now()+5000;
+   logOnce('support',{dvars:S.sup,done:S.supDone});
+  }
   function ensureNodes(){
    if(S.fatal)return false;
    /* 先确认注册表填充完成，再追桶链：refresh() 会读 0x626ccd8 的桶头和 next 指针，
@@ -102,7 +160,7 @@ if(!globalThis.labBrInfil){
    refresh();
    if(S.strNode&&S.strNode.add(0x15).readU8()!==TYPE_STRING){S.fatal=true;S.why='string-type-mismatch';return false;}
    if(S.intNode&&S.intNode.add(0x15).readU8()!==TYPE_INT){S.fatal=true;S.why='int-type-mismatch';return false;}
-  if(S.strNode&&S.intNode&&S.plNode){S.done=true;return true;}
+  if(S.strNode&&S.intNode&&S.plNode){S.done=true;if(S.locWant>0||S.locNode)ensureLocale(b);ensureSupport(b);return true;}
    if(!ensureFns()){S.fatal=true;S.why='no-native';return false;}
    try{
     if(!S.strNode){
@@ -138,6 +196,8 @@ if(!globalThis.labBrInfil){
      S.fns.regInt(H_PLUNDER,0,0,1,FLAGS);
      S.plunderSet=true;
     }
+    if(S.locWant>0||S.locNode)ensureLocale(b);
+    ensureSupport(b);
     S.done=true; S.why='registered';
     logOnce('registered',{scene:'chopper',legacy:0,
                           str:S.strNode.toString(),num:S.intNode.toString()});
@@ -164,7 +224,28 @@ if(!globalThis.labBrInfil){
    const p=walk(b,H_PLUNDER,B_PLUNDER);
    if(!p||!p.equals(S.plNode)){S.plNode=p;S.plunderSet=false;}
   }
+  if(S.locNode){const p=walk(b,H_LOCALE,B_LOCALE);if(!p||!p.equals(S.locNode)){S.locNode=p;S.locale='';}}
    }
+  /* Zombie Royale switch: script ints for zombie players and the night/zombie map variant. */
+  function setZombie(on){
+   const b=base();if(!b||!ready(b))return {ok:false,why:'registry-not-ready'};
+   if(!S.fns&&!ensureFns())return {ok:false,why:'no-native'};
+   ensureSupport(b);
+   let ok=true,out={};
+   for(const d of BR_DVARS){
+    if(d.k!=='zombie_players'&&d.k!=='zombie_variant')continue;
+    try{const p=walk(b,d.hash,d.b);if(!p||p.add(0x15).readU8()!==TYPE_INT){ok=false;out[d.k]='missing';continue;}S.fns.setInt(p,on?1:0,1);out[d.k]=on?1:0;}catch(e){ok=false;out[d.k]=String(e).slice(0,50);}
+   }
+   logOnce('zombie:'+String(out.zombie_players)+':'+String(out.zombie_variant),{zombie:out,zxp:on?1:0});
+   return {ok:ok,zxp:on?1:0,dvars:out};
+  }
+  function setLocale(id){
+   id=Number(id)|0;S.locWant=id>0?id:0;
+   const b=base();if(!b||!ready(b))return {ok:false,why:'registry-not-ready',locale:S.locale,want:S.locWant};
+   if(!S.fns&&!ensureFns())return {ok:false,why:'no-native',locale:S.locale,want:S.locWant};
+   const ok=ensureLocale(b);
+   return {ok:ok,locale:S.locale,want:S.locWant,node:S.locNode?S.locNode.toString():null};
+  }
   function setScene(v){
    if(!S.strNode)return false;
    if(!S.fns&&!ensureFns())return false;
@@ -232,6 +313,10 @@ if(!globalThis.labBrInfil){
     }catch(_){}
    }
    if(globalThis.labBrInfilOn!==true)return {ok:false,why:'switch-off'};
+   /* Settled nodes still get revalidated by tick() at each match boundary. Re-walking the registry on
+      every pump only adds native reads while the scene and values are already installed. */
+   if(S.done&&S.supDone&&S.locale===(S.locWant>0?String(S.locWant):''))
+    return {ok:true,why:S.why,scene:S.scene,legacy:S.legacy,done:true,fatal:false};
    const ok=ensureNodes();
    return {ok:ok,why:S.why,scene:S.scene,legacy:S.legacy,done:S.done,fatal:S.fatal};
   }
@@ -245,26 +330,57 @@ if(!globalThis.labBrInfil){
   }
   function state(){
   return {on:globalThis.labBrInfilOn===true,mode:S.mode,fixed:S.fixed,scene:S.scene,legacy:S.legacy,
-          map:S.map,file:S.file,done:S.done,fatal:S.fatal,why:S.why,calls:S.calls,matches:S.matches,plunder:S.plunder,
+          map:S.map,file:S.file,done:S.done,fatal:S.fatal,why:S.why,calls:S.calls,matches:S.matches,plunder:S.plunder,locale:S.locale,localeWant:S.locWant,support:S.sup,
            strNode:S.strNode?S.strNode.toString():null,intNode:S.intNode?S.intNode.toString():null,
            bucket:B_INFIL,legacyBucket:B_LEGACY};
   }
-  return {apply:apply,pump:pump,tick:tick,state:state,find:find};
+  return {apply:apply,pump:pump,tick:tick,state:state,find:find,setLocale:setLocale,setZombie:setZombie};
  })();
+}
+if(status===0&&typeof result==='string'&&result.startsWith('labzxp:')){
+ try{result='labzxp-ack:'+JSON.stringify(globalThis.labBrInfil.setZombie(result.slice(7)==='1'));}
+ catch(e){result='labzxp-error:'+String(e&&e.message||e).slice(0,80);}
 }
 /* 泵里每拍一次：未注册且就绪就注册；已注册立即返回。失败不挡泵（下一次起图还会再试）。 */
 if(globalThis.labBrInfil&&globalThis.labBrInfilOn!==false){
  try{globalThis.labBrInfil.pump();}
  catch(e){globalThis.labBrInfilOn=false;try{log('br-infil-pump',{error:String(e).slice(0,160)});}catch(_){}}
 }
-/* 起图那一拍：在基线 lab310CreateMatch() 之前按图设场景。失败只记日志，不挡起图。 */
-if(globalThis.labBrInfilOn===true&&globalThis.labBrInfil&&status===0&&
-   typeof result==='string'&&result.indexOf('local-create-match-lobby:')===0){
- try{
-  const labBrInfilR=globalThis.labBrInfil.tick(result.split(':')[1]);
-  log('br-infil-match',labBrInfilR);
- }catch(e){
-  try{log('br-infil-match',{error:String(e).slice(0,160)});}catch(_){}
+/* 起图那一拍：在基线 lab310CreateMatch() 之前按图设场景。失败只记日志，不挡起图。
+   局域网主机不重建 party，结果串的 map 位于第 4 段；仍要在 StartPrivateMatch 前选对场景/子模式。 */
+if(globalThis.labBrInfilOn===true&&globalThis.labBrInfil&&status===0&&typeof result==='string'){
+ let labBrInfilMap=null;
+ if(result.indexOf('local-create-match-lobby:')===0)labBrInfilMap=result.split(':')[1];
+ else if(result.indexOf('local-play:lan-lobby-start:')===0){
+  const lp=result.split(':');
+  if(lp.length>=7&&(lp[3]==='mp_mgl_escape4'||lp[3]==='mp_mgl_verdansk'))labBrInfilMap=lp[3];
  }
+ if(labBrInfilMap){
+  try{
+   const labBrInfilR=globalThis.labBrInfil.tick(labBrInfilMap);
+   log('br-infil-match',labBrInfilR);
+  }catch(e){
+   try{log('br-infil-match',{error:String(e).slice(0,160)});}catch(_){}
+  }
+ }
+}
+/* verdansk-gate：boot_match 在点起步时把 gate 判定用的原值串成
+   "ready=<0|1>|type=..,status=..,tot=..,got=..,index=..|..."。这里只消费成一个
+   结构化事件（每次起步一次；落盘仍由 log 的 200ms flush 定时器做），不碰 gate。 */
+if(status===0&&typeof result==='string'&&result.indexOf('verdansk-gate:')===0){
+ const labBrGate={ready:false,packs:[]};
+ const labBrGateS=result.slice(14).split('|');
+ for(let i=0;i<labBrGateS.length;i++){
+  const s=labBrGateS[i];if(!s)continue;
+  if(s==='ready'){labBrGate.ready=true;continue;}
+  const kv={};const pp=s.split(',');
+  for(let j=0;j<pp.length;j++){const k=pp[j].indexOf('=');if(k>0)kv[pp[j].slice(0,k)]=pp[j].slice(k+1);}
+  if(kv.ready!==undefined)labBrGate.ready=kv.ready==='1';
+  else if(kv.type!==undefined)labBrGate.packs.push({type:+kv.type,status:+kv.status,tot:+kv.tot,got:+kv.got,index:+kv.index});
+ }
+ const labBrG0=labBrGate.packs.length?labBrGate.packs[0]:null;
+ log('br-verdansk-gate',{ready:labBrGate.ready,
+  type:labBrG0?labBrG0.type:null,status:labBrG0?labBrG0.status:null,tot:labBrG0?labBrG0.tot:null,
+  got:labBrG0?labBrG0.got:null,index:labBrG0?labBrG0.index:null,n:labBrGate.packs.length,packs:labBrGate.packs});
 }
 /* BRINFIL:END */

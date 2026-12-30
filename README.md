@@ -3,7 +3,7 @@
 《使命召唤：战区手游》3.10 国内版（`com.activision.callofduty.wzm310x`）的离线/单机改造包：
 本地大逃杀与多人对局、人机、画质与规则设置、经典地图、局域网联机、战斗增益。
 
-- **当前状态**：对外 `v6.7`（2026-12-17，v6.6.3 开发线定版）—— 包、大小、sha256 见 [`VERSION.md`](VERSION.md) 与 [`dist/MANIFEST.md`](dist/MANIFEST.md)
+- **当前版本**：[src/version.txt](src/version.txt) · [Nexter 签名更新清单](updates/nexter/version.json) · [使用和发布说明](docs/NEXTER-UPDATE.md)。旧版 Lua 在线更新已停用。公开源码不含游戏基线、APK 或私有签名材料。公开打包工具从环境变量 `WZM_KEYSTORE_PASSWORD` 读取本机签名口令。
 - **动手前必读**：[`AGENTS.md`](AGENTS.md)（强制规则）→ [`docs/STRUCTURE.md`](docs/STRUCTURE.md)（目录职责）→ [`docs/BUILD-CLEAN.md`](docs/BUILD-CLEAN.md)（拼装原理）
 
 ## 1. 三条命令
@@ -11,7 +11,7 @@
 ```bash
 python tools/check.py                      # 门禁：必须 RESULT PASS，失败不许出包
 python tools/pack.py v6.7                  # 出包 -> dist/internal/v6.7.apks
-python tools/pack.py v6.7 --release        # 对外包 -> dist/release/v6.7/
+python tools/pack.py --splits-only          # 仅更新本机分包，不发布
 python tools/dev.py run                    # Lua 热更（约 1 分钟，不重装、不出包）
 ```
 

@@ -1,18 +1,35 @@
 -- 泵每拍调一次（大厅要把清单并进多人地图表），常量表不能跟着重建。
 local MAP_PACK_NAMES={mp_mgl_catedral='教堂',mp_mgl_luxury='酒店',mp_scrapyard_mobile='废料场',
-                      mp_mgl_shipment_iw9='货船',mp_shoothouse2_mobile='射击屋'}
+                      mp_mgl_shipment_iw9='货船',mp_shoothouse2_mobile='攻坚训练场',
+                      mp_mgl_favela_alt='像素贫民窟',mp_mgl_nuketown='核弹小镇'}
+-- Converted maps that run on another engine map. Nuketown has no Grind banks; foreign runs it as Hardhat area 201.
+local MAP_PACK_DEFS={
+ mp_mgl_nuketown={name='核弹小镇',map='mp_mgl_hardhat',locale=201,nomodes={grind=true}},
+}
 -- 「还没有见过任何一份 found」的哨兵。found 为 nil 时 nil==nil 会被当成「没变」，
 -- 第一次合并就被跳过了，所以初值不能是 nil。
 local NO_FOUND={}
-local mergedFound=NO_FOUND
+local mergedFound,mergedReady=NO_FOUND,NO_FOUND
 local mergedN=-1
+local mergedEpoch=-1
+local mapReadyKnown={}
 local function mergeMapPacks()
  local found=rawget(_G,'ProjectWZMOldMapsFound')
- -- 输入只有两样：harness 推来的 found（每次 push 换一张新表，内容没变不 push）
- -- 和已装集合的大小（只增，见 boot_equip 里「单调不缩」的说明）。两样都没变就直接返回：
- -- 旧版每拍重建 3 张表，其中一张是下面这张 9 元的常量表。
- if mergedFound==found and mergedN==mapPacksKnownN then return end
- mergedFound=found
+ local ready=rawget(_G,'ProjectWZMOldMapsReady')
+ if type(ready)~='table' then ready=found end
+ local epoch=tonumber(rawget(_G,'ProjectWZMOldMapEpoch')) or 0
+ -- 安装/删除会递增 epoch：只有这条权威通知才允许重建并缩小集合；普通空快照仍单调不缩，避免重扫闪烁。
+ if mergedFound==found and mergedReady==ready and mergedN==mapPacksKnownN and mergedEpoch==epoch then return end
+ mergedFound,mergedReady=found,ready
+ mergedEpoch=epoch
+ local names=MAP_PACK_NAMES
+ local mp=rawget(_G,'ProjectWZMMPMaps')
+ if epoch>0 then
+  mapPacksKnown={} mapPacksKnownN=0 mapReadyKnown={}
+  if type(mp)=='table' then
+   for i=#mp,1,-1 do if names[tostring(mp[i] and mp[i].ref)] then table.remove(mp,i) end end
+  end
+ end
  if type(found)=='table' then
   for i=1,#found do
    local r=found[i]
@@ -23,17 +40,23 @@ local function mergeMapPacks()
  end
  local known={}
  for k in pairs(mapPacksKnown) do known[#known+1]=k end
- local names=MAP_PACK_NAMES
- local mp=rawget(_G,'ProjectWZMMPMaps')
+ if type(ready)=='table' then
+  for i=1,#ready do local r=ready[i]; if type(r)=='string' and names[r] then mapReadyKnown[r]=true end end
+ end
  local packs={}
+ for k in pairs(mapReadyKnown) do if names[k] then packs[k]=true end end
  if type(mp)=='table' then
   local have={}
   for i=1,#mp do have[tostring(mp[i] and mp[i].ref)]=true end
   for i=1,#known do
    local ref=known[i]
    if type(ref)=='string' and names[ref] then
-    packs[ref]=true
-    if not have[ref] then mp[#mp+1]={ref=ref,name=names[ref]} have[ref]=true end
+    if not have[ref] then
+     local def=MAP_PACK_DEFS[ref]
+     local e={ref=ref,name=names[ref]}
+     if def then e.map=def.map e.locale=def.locale e.nomodes=def.nomodes end
+     mp[#mp+1]=e have[ref]=true
+    end
    end
   end
  end
@@ -44,6 +67,16 @@ local function mergeMapPacks()
 end
 mergeMapPacks()
 rawset(_G,'__labMergeMapPacks',mergeMapPacks)
+rawset(_G,'ProjectWZMModeOK',function(mapRef,modeRef)
+ local mp=rawget(_G,'ProjectWZMMPMaps')
+ if type(mp)=='table' then for i=1,#mp do local m=mp[i]; if m.ref==mapRef and m.nomodes and m.nomodes[modeRef] then return false end end end
+ return true
+end)
+rawset(_G,'ProjectWZMRealMap',function(ref)
+ local mp=rawget(_G,'ProjectWZMMPMaps')
+ if type(mp)=='table' then for i=1,#mp do local m=mp[i]; if m.ref==ref and m.map then return m.map,m.locale end end end
+ return ref,nil
+end)
 rawset(_G,'ProjectWZMMPModes',{
  {ref='war',name='团队死斗'},
  {ref='dom',name='占领'},
@@ -120,13 +153,10 @@ if lab and not lab.settingsSeeded then
    if type(ss.difficulty)=='number' then lab.botDifficulty=ss.difficulty end
    if type(ss.brDifficulty)=='number' then lab.brDifficulty=ss.brDifficulty end
   if ss.thirdPerson~=nil then lab.thirdPerson=ss.thirdPerson and true or false end
+   -- 线程开关的唯一权威是 config.sched：设置提交时 labSetThreadSetting 立即原子写入，
+   -- 桥已把它归一化进 ss.thread。gfx.thread 只是同一份值的延迟落盘镜像，1 s 防抖窗口内
+   -- 可能还是上一代的旧值，绝不能用它反向覆盖刚生效的线程开关。
    if tonumber(ss.thread) then lab.threadOpt = math.floor(tonumber(ss.thread) + 0.5) end
-   -- 开关最后一次操作在 local-settings 的 gfx.thread（设置页写进去的）；config.sched 是
-   -- 基线 labGuard 读的那份，旧版文件改名函数缺失导致它写不进去。labthr 启动时会把两者
-   -- 对齐；页面先按 gfx.thread 显示，升级后第一次启动就不会仍亮着旧 config 的状态。
-   if type(ss.gfx)=='table' and tonumber(ss.gfx.thread) then
-    lab.threadOpt = (tonumber(ss.gfx.thread)==1) and 1 or 0
-   end
    -- 无条件写：旧版只在全局为 nil 时写，UI VM 里残留旧值就永远不更新。
    rawset(_G,'ProjectWZMLabThreadSetting',tonumber(lab.threadOpt) or 0)
   if type(ss.counts)=='table' then
@@ -141,7 +171,11 @@ if lab and not lab.settingsSeeded then
    if type(ro)=='table' then lab.rendererOptions=ro else lab.rendererOptions=lab.rendererOptions or {} end
    for k,v in pairs(ss.gfx) do if type(v)=='number' then lab.rendererOptions[k]=v end end
    local ts=tonumber(ss.gfx.team_side)
-   if ts==1 or ts==2 then
+   if ts==0 then
+    lab.sideRandom=true
+    lab.side=(math.random(2)==1) and 1 or 2
+   elseif ts==1 or ts==2 then
+    lab.sideRandom=false
     lab.side=ts
     rawset(_G,'ProjectWZMHostTeam',ts)
    end
@@ -155,6 +189,10 @@ if lab and not lab.settingsSeeded then
    -- 平滑同理：旧版只在大厅画质重放里写，重放早于设置加载时全局永远缺失，页面就显示默认“开”。
    local sm=tonumber(ss.gfx.smooth)
    if sm~=nil then rawset(_G,'ProjectWZMGyroSmooth',sm) end
+   -- Row getters read these runtime globals before the lobby replay runs; seed both from the same
+   -- saved gfx so reopening settings immediately after boot never shows a default instead of the choice.
+   local hz=tonumber(ss.gfx.hz)
+   if hz~=nil then rawset(_G,'ProjectWZMSensorHz',hz) end
   end
  end
 end
@@ -169,20 +207,19 @@ rawset(_G,'__labApplyGfx',function()
  -- 设置晚于第一次重放加载时（真机就是这样）画质/平滑再也不会应用。
  -- 比较的是同一批字段，只是不再拼字符串：旧版每拍 tostring 九次 + 一张九元表 + concat，
  -- 是大厅里最稳定的一处每拍分配。比较表放 _G：菜单重建时泵会把 __labGfxSigT 清掉。
- -- 取值仍然按 g or ro（改造前的签名就是这个来源），换成 s 会改变「什么时候重放」。
- local sigsrc=(g or ro)
+ -- 签名必须来自真正要写入引擎的同一张活表；ProjectWZMSavedGfx 只是启动时的磁盘快照，
+ -- 拿它做签名会使会话内修改永远被判成 already，等不到下一次引擎重置后的重放。
+ local s=type(ro)=='table' and ro or g
  local prev=rawget(_G,'__labGfxSigT')
- if prev and prev.shadow==sigsrc.shadow and prev.distant==sigsrc.distant and prev.tex==sigsrc.tex
-  and prev.renderPct==sigsrc.renderPct and prev.hz==sigsrc.hz and prev.smooth==sigsrc.smooth
-  and prev.visual==sigsrc.game_visual_quality and prev.shadowq==sigsrc.game_shadow_quality
-  and prev.fov==sigsrc.game_fov then return 'already' end
- rawset(_G,'__labGfxSigT',{shadow=sigsrc.shadow,distant=sigsrc.distant,tex=sigsrc.tex,
-  renderPct=sigsrc.renderPct,hz=sigsrc.hz,smooth=sigsrc.smooth,
-  visual=sigsrc.game_visual_quality,shadowq=sigsrc.game_shadow_quality,fov=sigsrc.game_fov})
+ if prev and prev.shadow==s.shadow and prev.distant==s.distant and prev.tex==s.tex
+  and prev.renderPct==s.renderPct and prev.hz==s.hz and prev.smooth==s.smooth
+  and prev.visual==s.game_visual_quality and prev.shadowq==s.game_shadow_quality
+  and prev.fov==s.game_fov then return 'already' end
+ rawset(_G,'__labGfxSigT',{shadow=s.shadow,distant=s.distant,tex=s.tex,
+  renderPct=s.renderPct,hz=s.hz,smooth=s.smooth,
+  visual=s.game_visual_quality,shadowq=s.game_shadow_quality,fov=s.game_fov})
  local set=Lab.fn(Dvar,'2414681ecab880f')
  if type(set)~='function' then return 'no-dvar' end
- local s=type(g)=='table' and g or ro
- if type(ro)=='table' then s=ro end
  local function d(h,v) pcall(set,h,v) end
  local SUN,SPOT='#x3531180c075033638','#x3ad42ca33a427de58'
  -- 模型细节（LOD bias）已移除：引擎默认高清，不再写这个 dvar。
@@ -223,15 +260,25 @@ end)
 if lab and lab.uiStyle==nil then
  local ss=rawget(_G,'ProjectWZMSavedSettings')
  local g=type(ss)=='table' and ss.gfx or nil
- lab.uiStyle=(type(g)=='table' and tonumber(g.pcMenu)==1) and 'pc' or 'mobile'
+ local pc=type(g)=='table' and tonumber(g.pcMenu) or nil
+ if pc==nil and type(g)=='table' then
+  -- Older saves may only have the numeric option index (1=PC, 2=mobile); the page already reads it.
+  local idx=tonumber(g.i_menu_style_set)
+  if idx==1 then pc=1 elseif idx==2 then pc=0 end
+ end
+ lab.uiStyle=(pc==1) and 'pc' or 'mobile'
 end
 if lab and not lab.ensureLobby then
-lab.ensureLobby=function()
+local function api(t,h) local v=Lab.fn(t,h) if v==nil then error(h) end return v end
+lab.ensureLobby=function(topArg)
 local lab=ProjectWZMLocalCustomization
 if not lab or not lab.autoReady then return 'waiting-local-lobby' end
-local function api(t,h) local v=Lab.fn(t,h) if v==nil then error(h) end return v end
-local flow=LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
-local top=LUI.FlowManager.GetStackTop(flow)
+-- labTickBody 已经有同一拍的栈顶：传进来就不再 GetFlowManager+GetStackTop 一次。
+local top=topArg
+if top==nil then
+ local flow=LUI.FlowManager.GetFlowManager(LUI.primaryRoot)
+ top=LUI.FlowManager.GetStackTop(flow)
+end
 if not top or top.name~='MainMenuMobile' or not top.menu then return 'waiting-main-menu' end
 if top.opening or not top.onTop or not DataSources.frontEnd.frontend3D.isSceneRenderable:GetValue(0)then return 'waiting-settled-lobby' end
 -- 大厅重建后清掉上一局残留的「正在寻找 N 名玩家」会话状态。
@@ -258,7 +305,8 @@ local menu=top.menu
 -- ensureLobby 每个 tick 都跑，这是大厅里最贵的一次遍历。
 if lab.mapChoiceButton then
  local alive=false
- pcall(function() alive=lab.mapChoiceButton:getParent()~=nil end)
+ local btn=lab.mapChoiceButton
+ if btn.getParent then local okp,par=pcall(btn.getParent,btn) alive=okp and par~=nil end
  if alive then return 'map-choice-ready:'..tostring(lab.selectedMap) end
  lab.mapChoiceButton=nil
 end
@@ -289,7 +337,6 @@ lab.setMatchPerspective=function(thirdPerson)
 end
 if lab.squadSize~=2 and lab.squadSize~=3 and lab.squadSize~=4 then lab.squadSize=2 end
 local squadNames={[2]='双人',[3]='三人',[4]='四人'}
-local brMaps={{ref='mp_mgl_escape4',name='重生岛'},{ref='mp_mgl_verdansk',name='佛丹斯科'}}
 -- 老外 defaultLua:601-602：每张图的 BR 人机上限 / 大厅上限（含主机）。
 -- 佛丹斯科停在 31 人机（32 人大厅）：老外注释记录 >~32 人起图时 GSC 子变量池耗尽 -> DEV ERROR 5225。
 -- 我们这边玩家页面给的是「总人数（含自己）」，所以上限按大厅人数夹，人机数 = 总人数 - 1。
@@ -299,6 +346,8 @@ rawset(_G,'ProjectWZMBRBots',{mp_mgl_verdansk=31,mp_mgl_escape4=48})
 rawset(_G,'ProjectWZMBRLobby',{mp_mgl_verdansk=32,mp_mgl_escape4=48})
 -- 老外 defaultLua:604：BR 子模式（Resurgence）在每个图上对应的字符串 dvar 值。
 rawset(_G,'ProjectWZMBRResurgence',{mp_mgl_escape4='resurgence_mgl',mp_mgl_verdansk='resurgence_mgl'})
+local brMaps={{ref='mp_mgl_escape4',name='重生岛'},{ref='mp_mgl_verdansk',name='佛丹斯科'}}
+lab.brMaps=brMaps
 local defaultBRCounts={mp_mgl_escape4=48,mp_mgl_verdansk=32}
 lab.brCounts=lab.brCounts or {}
 lab.selectedBRCount=function()
@@ -315,22 +364,47 @@ local function refresh()
  if isMP()then for _,m in ipairs(ProjectWZMMPModes)do if m.ref==lab.mpMode then
   mode=((tonumber(lab.friendlyBots) or 5)+1)..'v'..(tonumber(lab.enemyBots) or 6)..' | '..m.name
  end end end
+ -- Nuketown has no Grind banks: fall back to TDM before the selection is committed.
+ local modeOk=rawget(_G,'ProjectWZMModeOK')
+ if type(modeOk)=='function' and not modeOk(lab.selectedMap,lab.mpMode) then lab.mpMode='war' end
  local t=lab.selectionTrigger
  if not t then return end
  local title=find(t,'Title');if title then title:setText(name)end
  local subtitle=find(t,'Subtitle');if subtitle then subtitle:setText(mode..' | 选择模式')end
- -- 地图 dvar 只在真的换图时写。页面返回时 refresh 会被再调一次，
- -- 每次都重写地图会让引擎把配装按「另一个模式」重新读一遍 —— 表现就是
- -- 打开本地对局/高级选项再回大厅，背包变成另一套。
+ local realMap=rawget(_G,'ProjectWZMRealMap')
+ local real=lab.selectedMap
+ if type(realMap)=='function' then local okReal,r=pcall(realMap,lab.selectedMap); if okReal and type(r)=='string' then real=r end end
+ if lab.selectedMap=='mp_mgl_nuketown' then real='mp_mgl_hardhat' end
+ -- Selecting Nuketown changes what the Hardhat zone opens; tell the native layer before touching the map dvar.
+ local wantNk=(lab.selectedMap=='mp_mgl_nuketown' and real=='mp_mgl_hardhat')
+ if lab.lastNkState~=wantNk then
+  if wantNk or lab.lastNkState==true then Lab.queue.push('labnk',wantNk and '1' or '0') end
+  lab.lastNkState=wantNk
+ end
+ -- Write the dvar only when the map really changes. Nuketown transitions clear it first, then re-set after 0.8 s
+ -- so the engine re-opens the zone through the swap hook; ordinary changes write once as before.
  if lab.lastMapDvar~=lab.selectedMap then
+  local prev=lab.lastMapDvar
   lab.lastMapDvar=lab.selectedMap
-  api(Dvar,'e3cb005036e0c0f')('#x3ef237da69bb64ef6',lab.selectedMap)
+  local dv=api(Dvar,'e3cb005036e0c0f')
+  if prev=='mp_mgl_nuketown' or lab.selectedMap=='mp_mgl_nuketown' then
+   pcall(dv,'#x3ef237da69bb64ef6','')
+   local seq=(tonumber(lab.mapReloadSeq) or 0)+1
+   lab.mapReloadSeq=seq
+   local chosen,realChosen=lab.selectedMap,real
+   local function resetMap()
+    if lab.mapReloadSeq==seq and lab.selectedMap==chosen then pcall(dv,'#x3ef237da69bb64ef6',realChosen) end
+   end
+   if type(LUI.timer)=='function' then pcall(LUI.timer,0.8,resetMap) else resetMap() end
+  else
+   dv('#x3ef237da69bb64ef6',real)
+  end
  end
  -- 选中佛丹斯科就补触发一次 CDN 下载（函数内部 60 秒节流）。
  if lab.ensureVerdansk and lab.selectedMap=='mp_mgl_verdansk' then pcall(lab.ensureVerdansk) end
 end
 -- ===== 原生选择页（菜单栈里的一页，不是 overlay） =====
--- 页面源码随包内嵌，启动时写到 files/lab_modeselect.lua，这里 loadfile 注册。
+-- 页面作为大厅 chunk 参数传入，只能通过 Lab.pageModule 加载和缓存。
 -- 打开/关闭都必须走下一帧（immediate=false）：button_action 的调用栈里同步
 -- 改菜单栈会把引擎的 UI 状态机锁死（点返回没反应就是这么来的）。
 lab.refreshSelection=refresh
@@ -410,77 +484,50 @@ if lab then
  rawset(_G,'__labLobbyState',lobbyState)
 end
 end)
--- 佛丹斯科是可选 CDN 大包：原版由商店 UI 触发下载，本地对局绕过商店，这里自己触发。
--- 只查包状态、只触发下载：已装/正在下载（status 1/2）不动，60 秒内不重复查。
+-- CDNI 的列表是查询，下载是带索引的命令。安装校验期间不得再次提交下载。
 if lab then
- lab.ensureVerdansk=function()
-  local l=rawget(_G,'ProjectWZMLocalCustomization')
-  if not l or l.selectedMap~='mp_mgl_verdansk' then return end
-  local now=os.time()
-  if (l.verdanskAt or 0)>now-60 then return end
-  l.verdanskAt=now
+ local function verdanskPack()
   local cdni=rawget(_G,'CDNI')
-  if type(cdni)~='table' then return end
-  local list,down
-  for k,v in pairs(cdni) do
-   local s=tostring(k)
-   if s:find('54a1c71f3a918166',1,true) then list=v end
-   if s:find('d405c27a630cef14',1,true) then down=v end
-  end
-  if type(list)~='function' then return end
+  local list=Lab.fn(cdni,'54a1c71f3a918166')
+  if type(list)~='function' then return nil,'no-cdni' end
   local ok,packs=pcall(list)
-  if not ok or type(packs)~='table' then return end
+  if not ok or type(packs)~='table' then return nil,'no-cdni' end
   for _,pack in ipairs(packs) do
-   if pack.type==4 and tostring(pack.map):find('43f09a1075a2731e',1,true) then
-    if type(down)=='function' and pack.status~=5 and pack.status~=1 and pack.status~=2 then pcall(down,pack.index,0) end
-    return
-   end
+   if pack.type==4 and tostring(pack.map):find('43f09a1075a2731e',1,true) then return pack end
   end
+  return nil,'not-found'
  end
- if lab.mapChoiceButton and lab.selectedMap=='mp_mgl_verdansk' then pcall(lab.ensureVerdansk) end
-end
--- 下载页要的包状态：只读 CDNI 的包列表，不在泵里触发下载。
-if lab then
- local VERDANSK='43f09a1075a2731e'
- local function cdnApi(tag)
-  local cdni=rawget(_G,'CDNI')
-  if type(cdni)~='table' then return nil end
-  local fn=Lab.fn(cdni,tag)
-  if type(fn)~='function' then return nil end
-  local ok,v=pcall(fn)
-  if not ok then return nil end
-  return v
+ local function requestVerdansk(ref)
+  if ref~='mp_mgl_verdansk' then return 'unsupported' end
+  local pack,why=verdanskPack()
+  if not pack then return why end
+  local status=tonumber(pack.status)
+  if status==5 then return 'installed' end
+  if status~=0 and status~=3 then return 'pending' end
+  local down=Lab.fn(rawget(_G,'CDNI'),'d405c27a630cef14')
+  if type(down)~='function' or pack.index==nil then return 'no-cdni' end
+  local ok,result=pcall(down,pack.index,0)
+  return ok and result~=false and 'requested' or 'failed'
  end
- local function packState(s)
-  if s==5 then return 'installed' end
-  if s==1 then return 'downloading' end
-  if s==2 then return 'pending' end
-  return 'missing'
+ lab.ensureVerdansk=function()
+  if lab.selectedMap~='mp_mgl_verdansk' then return end
+  local now=os.time()
+  if lab.verdanskAt and now>=lab.verdanskAt and now-lab.verdanskAt<60 then return end
+  local status=requestVerdansk(lab.selectedMap)
+  if status=='requested' or status=='installed' or status=='pending' then lab.verdanskAt=now end
  end
  rawset(_G,'ProjectWZMCdnRefresh',function()
   local st={}
-  local packs=cdnApi('54a1c71f3a918166')
-  if type(packs)=='table' then
-   for _,p in ipairs(packs) do
-    if p.type==4 and tostring(p.map):find(VERDANSK,1,true) then st.mp_mgl_verdansk=packState(p.status) end
-   end
+  local p=verdanskPack()
+  if p then
+   local n=tonumber(p.status)
+   st.mp_mgl_verdansk=n==5 and 'installed' or n==1 and 'downloading' or (n==2 or n==4) and 'pending' or 'missing'
   end
   rawset(_G,'ProjectWZMCdnState',st)
   return st
  end)
- rawset(_G,'ProjectWZMCdnRequest',function(ref)
-  if ref~='mp_mgl_verdansk' then return 'unsupported' end
-  local packs=cdnApi('54a1c71f3a918166')
-  local down=cdnApi('d405c27a630cef14')
-  if type(packs)~='table' or type(down)~='function' then return 'no-cdni' end
-  for _,p in ipairs(packs) do
-   if p.type==4 and tostring(p.map):find(VERDANSK,1,true) then
-    if p.status~=5 and p.status~=1 and p.status~=2 then pcall(down,p.index,0) end
-    return 'requested'
-   end
-  end
-  return 'not-found'
- end)
+ rawset(_G,'ProjectWZMCdnRequest',requestVerdansk)
+ if lab.mapChoiceButton then pcall(lab.ensureVerdansk) end
 end
 -- 启动页资源页：内容包状态 / 下载控制，以及高清资源串流开关的持久化和生效。
 -- CDNI 的状态查询只在大厅菜单稳定 6 秒后做（老外 G.lnContent 的约束：splash_screens
@@ -611,15 +658,187 @@ do
    end
   end
   -- 名字是所有改名入口共享的状态：页面拿它回填输入框，高级设置页的修改也会回到启动页。
-  local nm=Lab.cleanName(rawget(_G,'ProjectWZMLabPlayerName') or '')
-  local json='{"content":'..RES.contentJson..',"menu":'..(stable and 'true' or 'false')..
-   ',"name":"'..nm..'","set":{"map_detail_dl":"'..md..'"}}'
-  if json~=RES.lastJson then
+  -- 每拍都会走到这里：只有名字原文变了才重跑 cleanName 的逐字节扫描；JSON 也按字段
+  -- 签名增量重建，避免稳态每拍都拼一次字符串再丢给垃圾回收。
+  local rawName=rawget(_G,'ProjectWZMLabPlayerName') or ''
+  if RES.nameRaw~=rawName then RES.nameRaw=rawName RES.nameClean=Lab.cleanName(rawName) end
+  local nm=RES.nameClean or ''
+  local stableS=stable and 'true' or 'false'
+  if RES.sigContent~=RES.contentJson or RES.sigStable~=stableS or RES.sigNm~=nm or RES.sigMd~=md then
+   RES.sigContent=RES.contentJson RES.sigStable=stableS RES.sigNm=nm RES.sigMd=md
+   local json='{"content":'..RES.contentJson..',"menu":'..stableS..
+    ',"name":"'..nm..'","set":{"map_detail_dl":"'..md..'"}}'
    RES.lastJson=json
    rawset(_G,'ProjectWZMResJson',json)
   end
  end
  Lab.tick.add('wzm-resource',resTick)
+end
+-- LAB_UI_LOADING_BEGIN
+-- static: Android core/0021 p139,p162 与 0903 p29,p108 分别检查实际加载状态和根加载层。
+-- 0922 p7 将原生 presenter 加到父层再传入画面 ID 与地图。0870 p36 只在找到 bundle 后创建 _view。
+local function makeLoadingCover(payload)
+ local map,mode,image,caption=payload:match('^([^|]+)|([^|]+)|([^|]*)|([^|]+)$')
+ if not map then return nil end
+ local cards={war='mp_tdm_loading_screen',dom='mp_domination_loading_screen',
+  koth='mp_hardpoint_loading_screen',conf='mp_conflict_loading_screen',
+  mp_mgl_escape4='br_rebirthisland_resurgence_loading_screen',mp_mgl_verdansk='br_vanilla_loading_screen'}
+ local id=cards[map] or cards[mode]
+ local owner,view,seen,engineQuery,queriedEngine
+ local function detach()
+  if view and (not view.getParent or view:getParent()==owner) then view:RemoveFromParent() end
+  view=nil;owner=nil
+ end
+ local function visible(L,manager)
+  if manager and manager.ShouldBeVisible and manager:ShouldBeVisible() then return manager end
+  local m=L.LoadingScreenManager
+  local C=rawget(_G,'CONDITIONS')
+  if m and m.IsGameLoading and C and C.InGame and C.InGame() and m.IsGameLoading() then return true end
+  local e=rawget(_G,'Engine')
+  if not e then return false end
+  if e.InLoadingScreen then return e.InLoadingScreen() end
+  if not engineQuery or queriedEngine~=e or e[engineQuery]==nil then
+   -- static: bindings_named.csv 与 Android 0031 p8。过渡期绑定逐步注册，只缓存已找到的键。
+   queriedEngine=e;engineQuery=nil
+   for k,f in pairs(e) do
+    if type(f)=='function' and tostring(k):find('2b7ade823b837ee',1,true) then engineQuery=k break end
+   end
+  end
+  return engineQuery and e[engineQuery]()
+ end
+ local function addCard(L,panel)
+  local card=L.LoadingScreenPresenter.new()
+  panel:addElement(card)
+  -- 地图已切换时，前端资源包可能已经卸载。原生卡片和地图底图各自拥有生命周期。
+  local ok,err=pcall(card.SetUpLoadingScreen,card,id,map)
+  if ok and card._view then return true end
+  if not ok then rawset(_G,'__labHudNote','loading-card:'..tostring(err):sub(1,140)) end
+  card:RemoveFromParent()
+  return false
+ end
+ local function update(cancel)
+  if cancel then detach() return true end
+  local L=rawget(_G,'LUI')
+  local root=L and L.primaryRoot
+  if type(root)=='string' then root=L.roots and L.roots[root] end
+  if not root then return false end
+  local manager=root.loadingScreenManager
+  local active=visible(L,manager)
+  if not active then
+   if seen then detach() return true end
+   local hm=L.HudManager
+   if hm and hm.GetInstance and not rawget(_G,'FrontEndScene') then
+    local hud=hm.GetInstance()
+    if hud and (hud.activeHud or hud.activeHUD) then return true end
+   end
+   return false
+  end
+  seen=true
+  local parent=active==manager and manager.addElement and manager or root
+  if owner==parent and view and (not view.getParent or view:getParent()==parent) then return false end
+  detach()
+  if not (parent.addElement and L.UIElement and L.UIImage and L.UIText and rawget(_G,'FONTS')) then return false end
+  local panel=L.UIElement.new()
+  panel:SetAnchorsAndPosition(0,0,0,0,0,0,0,0)
+  panel:SetHandleTouchInput(false)
+  panel:setPriority(2450)
+  parent:addElement(panel)
+  owner=parent;view=panel
+  local pic=L.UIImage.new()
+  pic:SetAnchorsAndPosition(0,0,0,0,0,0,0,0)
+  local material=image~='' and rawget(_G,'RegisterMaterial') and RegisterMaterial(image)
+  if material then pic:setImage(material) else pic:SetRGBFromInt(0x14232C) end
+  panel:addElement(pic)
+  if id and L.LoadingScreenPresenter and L.LoadingScreenPresenter.new and rawget(_G,'MenuBuilder')
+     and addCard(L,panel) then return false end
+  local scale=rawget(_G,'_1080p') or 1
+  local strip=L.UIImage.new()
+  strip:SetAnchorsAndPosition(0,0,1,0,0,0,-157*scale,-47*scale)
+  strip:SetRGBFromInt(0x091218)
+  strip:SetAlpha(0.78)
+  panel:addElement(strip)
+  local text=L.UIText.new()
+  text:SetAnchorsAndPosition(0,0,1,0,48*scale,-48*scale,-130*scale,-68*scale)
+  text:SetFont(FONTS.GetFont(FONTS.PrimaryBold.File))
+  text:SetFontSize(34*scale)
+  text:SetAlignment(L.Alignment.Center)
+  text:setText(caption..'  ·  正在加载')
+  panel:addElement(text)
+  return false
+ end
+ return function(cancel)
+  local ok,done=pcall(update,cancel)
+  if ok then return done end
+  detach()
+  rawset(_G,'__labHudNote','loading-screen:'..tostring(done):sub(1,140))
+  return true
+ end
+end
+-- LAB_UI_LOADING_END
+
+do
+ local function title(list,key)
+  for _,row in ipairs(list or {}) do if row.ref==key then return row.name end end
+ end
+ local function mapImage(map)
+  local mp=rawget(_G,'MP')
+  if not mp then return '' end
+  for _,name in ipairs({'GetLobbyMapImage','GetMapImage'}) do
+   if type(mp[name])=='function' then
+    local ok,image=pcall(mp[name],map)
+    if ok and type(image)=='string' and image~='' and image~='ui_shared_transparent' and
+       (not rawget(_G,'ExistImage') or ExistImage(image)) then return image end
+   end
+  end
+  return ''
+ end
+ Lab.mapImage=mapImage
+ -- 只跨 VM 传递文本。前端材质句柄、控件及配装表不能在新 VM 复用。
+ function Lab.loadingRecipe(ms)
+  local picked=ms.pickedMap or ms.map
+  local name=title(ProjectWZMLocalCustomization.brMaps,picked) or title(ProjectWZMMPMaps,picked) or picked
+  local mode=title(ProjectWZMMPModes,ms.mode) or (ms.zombie and '僵尸重生' or '大逃杀')
+  local payload=ms.map..'|'..ms.mode..'|'..mapImage(ms.map)..'|'..name..'  ·  '..mode
+  if ms.loadingTick then ms.loadingTick(true) end
+  ms.loadingTick=makeLoadingCover(payload)
+  return payload
+ end
+ local function coverTick()
+  local ms=rawget(_G,'ProjectWZMMatchStart')
+  if not ms or not ms.loadingTick then return end
+  if ms.phase=='idle' then ms.loadingTick(true);ms.loadingTick=nil
+  elseif ms.phase=='loading' and ms.started and ms.loadingTick(false) then ms.loadingTick=nil end
+ end
+ Lab.tick.add('loading-cover',coverTick)
+end
+-- Upstream 202612242334 [brshop]: the touch buy station asks tab 0 only; empty -> retry with every tab.
+do
+ local function brShopTick()
+  local K,A=rawget(_G,'BR_MOBILE_ARMORY_KIOSK'),rawget(_G,'BR_ARMORY_KIOSK')
+  -- otherwzm 202612251347 defaultLua [brshop]: touch shop compares its open value with FIRE_SALE,
+  -- but ordinary shops open at REGULAR(1), shared FIRE_SALE is the bit mask 2. Give only the touch
+  -- table a private copy with the real paid mask 6; actual fire sales remain visible.
+  local V=type(K)=='table' and type(A)=='table' and rawget(K,'OPEN_MENU_VALUE')
+  if type(V)=='table' and V==rawget(A,'OPEN_MENU_VALUE') and V.FIRE_SALE==2 and V.REGULAR==1 then
+   local c={} for k,v in pairs(V) do c[k]=v end
+   c.FIRE_SALE=6 K.OPEN_MENU_VALUE=c
+  end
+  if type(K)=='table' and type(K.GetKioskItemsListOrdered)=='function' and not rawget(K,'wzmShopWrapped') then
+   local orig=K.GetKioskItemsListOrdered
+   K.wzmShopWrapped=true
+   K.GetKioskItemsListOrdered=function(c,opts,...)
+    local r=orig(c,opts,...)
+    if type(opts)=='table' and not opts.includeAllTabs and type(r)=='table' and #r==0 then
+     opts.includeAllTabs=true
+     local ok,all=pcall(orig,c,opts,...)
+     opts.includeAllTabs=false
+     if ok and type(all)=='table' then return all end
+    end
+    return r
+   end
+  end
+ end
+ Lab.tick.add('br-shop',brShopTick)
 end
 do local unused=(function()
 local lab=ProjectWZMLocalCustomization

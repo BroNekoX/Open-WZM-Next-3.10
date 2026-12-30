@@ -2,6 +2,8 @@
 // 硬约束：init() 前先过 offset guard；0x40789c0 的 hook 由集成方先 attach 新 hook 再 detach 旧网格 hook；
 // 三块 JS 内存 config/brd_mx/brd_st 有固定大小，CModule 数据段只读；brd_nodes 缓存最多陈旧 200ms，
 // 2.5s 决策和 20s 设置重下发不得缩短。观感阈值与 humanbots 参数是 hypothesis（默认可关），不是已验证事实。
+// [goalq] 目标只能在服务器线程设：C 侧入队，本文件在 0x2e7ee64 onEnter 里落地（brd_goals_enter），
+// 因此 init 里这条 attach 是必需项 —— 挂不上就整块 init 失败，让集成方保留网格投放，不留半装状态。
 globalThis.labBrDirector = (function () {
 /* ---- 原始 C 源码（work/tmp/foreign_new/brd.txt，734 行，逐字节照抄）---- */
 const BRD_C = `/*__C_INCLUDE__:br_director.c__*/`;
@@ -11,6 +13,7 @@ const BRD_C = `/*__C_INCLUDE__:br_director.c__*/`;
    由 C 侧自己的有效性判断兜底（例如 brd_nodes 对 count / array 的检查）。 */
 const CODE = [
  ['per_client_frame', 0x40789c0, 0xa9ba7bfd],  // brd_on_enter 挂点（集成方持有 hook）
+ ['goal_drain',       0x2e7ee64, 0xa9be7bfd],  // [goalq] brd_goals_enter 挂点：服务器帧里把等待中的脚本队列跑掉的函数
  ['bot_think',        0x4070928, 0xd10203ff],  // 死亡掉落 brd_drop_enter / 升级枪 brd_upgrade_ok 的询问点
  ['goal',             0x2210f9c, 0xd10243ff],  // brd_goal
  ['clear',            0x21e9e14, 0xd10183ff],  // brd_clear
@@ -38,12 +41,15 @@ const DATA = [
 ];
 const HB_DEFAULT = {on: 1, sprint: 1, jump: 8, crouch: 7, fire: 0, cal: 0, aim: 1, move: 1, aggr: 1, combat: 15};
 const HB_KEYS = ['on', 'sprint', 'jump', 'crouch', 'fire', 'cal', 'aim', 'move', 'aggr'];   // -> hb_cfg[0..8]
-const MAXC = 128, STATE = 131072, MXD = 64;
+const EVENT_BATCH = 40, EVENT_WORDS = 10;
+const MAXC = 120, STATE = 262144, MXD = 64;   /* STATE = brd_st 的 JS 缓冲（C 侧 brd_state_size() 必须 ≤ 它）。
+   [goalq] 加了 gq[256] + gr[256] 两个 BrGoal 数组（2 × 256 × 32 B = 16 KiB）；原 131072 仍然够，但按上游取
+   262144 留出余量：C 侧只读数据段，结构体再长一点不会踩到别的对象。测试 test_br_director_goalq.py 钉住这一对值。 */
 const WHY = ['drop', 'skydive', 'jump where the aircraft was', 'regroup next to its squad human'];
 const PROP = {exceptions: 'propagate'};   // 老外对 brd_circle_tick 的 NativeFunction 用这个
 
 const M = {cm: null, base: null, mxp: null, evp: null, stp: null, cfgp: null, size: 0,
-            srv: -1, srvAt: 0, n: {}, onlineLast: '', hb: null, hbHook: null, dropHook: null,
+            srv: -1, srvAt: 0, n: {}, onlineLast: '', hb: null, hbHook: null, dropHook: null, goalHook: null,
             ck: null, keep: [], FN: {}};
  let LOG = null;
 
@@ -113,7 +119,7 @@ function guard() {
   let memset = null, memcpy = null;
   try { memset = libc.getExportByName('memset'); memcpy = libc.getExportByName('memcpy'); } catch (e) { return {ok: false, why: 'no-memset/memcpy: ' + e}; }
   M.mxp = Memory.alloc(MXD); M.mxp.writeByteArray(new Uint8Array(MXD).fill(0));
-  M.evp = Memory.alloc(64); M.evp.writeByteArray(new Uint8Array(64).fill(0));
+  M.evp = Memory.alloc(EVENT_BATCH * EVENT_WORDS * 4);
   M.stp = Memory.alloc(STATE); M.stp.writeByteArray(new Uint8Array(STATE).fill(0));
   /* config[] 优先用调用方的（基线 lab310FixedSquads.cfg）：C 落地时写 config[16+id*8]=3，
      基线的首发枪 hook（0x4070928，id<32）正是读这一行，换成我们自己的数组它就看不到落地了。 */
@@ -125,24 +131,35 @@ function guard() {
   try {
    cm = new CModule(IMG + BRD_C, {config: M.cfgp, brd_mx: M.mxp, brd_st: M.stp, memset: memset, memcpy: memcpy});
   } catch (e) { return {ok: false, why: 'cmodule: ' + e}; }
-  const need = ['brd_on_enter', 'brd_drop_enter', 'brd_pop', 'brd_circle_tick', 'brd_reset', 'brd_upgrade_ok',
-                'brd_srv_get', 'brd_set_diff', 'brd_state_size', 'brd_dd_enable', 'hb_set_cfg', 'hb_enter', 'hb_leave'];
+  const need = ['brd_on_enter', 'brd_drop_enter', 'brd_drain', 'brd_circle_tick', 'brd_reset', 'brd_upgrade_ok',
+                'brd_srv_get', 'brd_server_time', 'brd_set_diff', 'brd_state_size', 'brd_dd_enable', 'brd_goals_enter',
+                'hb_set_cfg', 'hb_enter', 'hb_leave'];
   const miss = need.filter(function (k) { return !cm[k]; });
   if (miss.length) return {ok: false, why: 'cmodule-missing-exports', missing: miss};
   const size = new NativeFunction(cm.brd_state_size, 'int', [])();
   if (size > STATE) return {ok: false, why: 'state-too-big', size: size, have: STATE};
   const FN = {};
-  FN.pop = new NativeFunction(cm.brd_pop, 'int', ['pointer']);
+  FN.drain = new NativeFunction(cm.brd_drain, 'int', ['pointer', 'int']);
   FN.tick = new NativeFunction(cm.brd_circle_tick, 'void', ['int'], PROP);
   FN.reset = new NativeFunction(cm.brd_reset, 'void', []);
   FN.upOk = new NativeFunction(cm.brd_upgrade_ok, 'int', ['int']);
+  FN.serverTime = new NativeFunction(cm.brd_server_time, 'int', []);
   FN.srvGet = new NativeFunction(cm.brd_srv_get, 'int', []);
   FN.setDiff = new NativeFunction(cm.brd_set_diff, 'void', ['int']);
   FN.setCfg = new NativeFunction(cm.hb_set_cfg, 'void', ['int', 'int']);
   FN.ddOn = new NativeFunction(cm.brd_dd_enable, 'int', ['int']);
   FN.reset();
   M.cm = cm; M.base = b; M.size = size; M.FN = FN;
-  M.keep = [M.mxp, M.evp, M.stp, M.cfgp, cm, FN.pop, FN.tick, FN.reset, FN.upOk, FN.srvGet, FN.setDiff, FN.setCfg];
+  M.keep = [M.mxp, M.evp, M.stp, M.cfgp, cm, FN.drain, FN.tick, FN.reset, FN.upOk, FN.srvGet, FN.setDiff, FN.setCfg];
+  /* [goalq] 目标队列的出口。C 侧 brd_on_enter 只入队，真正的 0x2210f9c / 0x21e9e14 调用全在
+     brd_goals_enter 里，而它必须跑在服务器线程 —— 0x2e7ee64 就是服务器帧里“把等待中的脚本队列跑掉”
+     的那个函数（本库入口 static 确认：fd 7b be a9 / 0xa9be7bfd，函数体是按计数循环 drain）。
+     挂不上就没有人落地目标（人机原地不动、不跳伞），所以这里按失败处理：整块 init 返回 false，
+     集成方保留网格投放，不留半装状态。 */
+  try { M.goalHook = Interceptor.attach(b.add(0x2e7ee64), cm.brd_goals_enter); }
+  catch (e) { M.cm = null; M.base = null; M.size = 0; M.FN = {}; M.keep = []; return {ok: false, why: 'goalq-attach: ' + e}; }
+  HOOKED.goal_drain = 1;   /* 之后 guard() 复检时不再比首字（这里已被我们挂成跳板） */
+  M.keep.push(M.goalHook);
   if (opts.config) apply(opts.config);
   if (opts.cfgPath) { const r = readCfg(opts.cfgPath); if (!r.ok) return {ok: false, why: r.why}; if (r.cfg) apply(r.cfg); }
   if (opts.humanbots) { const h = hbAttach(opts.hb); if (!h.ok) return h; }
@@ -182,7 +199,7 @@ function guard() {
   M.FN.reset();
   M.FN.setDiff(d);
   if (brMapOn !== undefined) brMap(brMapOn);
-  M.srv = -1; M.srvAt = 0; M.n = {};
+  M.srv = -1; M.srvAt = 0; M.n = {}; M.ck = null; M.wasLive = false; M.capHidden = 0;
   log({msg: 'match', diff: d, elite: d >= 4});
   return {ok: true, why: 'ok', diff: d};
  }
@@ -254,34 +271,29 @@ function guard() {
  /* 主线程每 200 ms：svclock 诊断 -> 服务器帧门控 -> 跑圈 -> 收事件并格式化（老外 brdTick） */
  function tick() {
   if (!M.cm) return {ok: false, why: 'not-init'};
-  if (!M.dumpDone) { M.dumpDone = true; }
-  try {
-   const lv = M.base.add(0x5657e08).readPointer(), now = Date.now();
-   if (!lv.isNull()) {
-    const t = lv.add(0x74).readS32();
-    if (!M.ck || t < M.ck.t) M.ck = {t: t, w: now};
-    else if (now - M.ck.w >= 10000) {
-     log({msg: 'svclock wall ' + (now - M.ck.w) + ' server ' + (t - M.ck.t) + ' ratio ' + Math.round(100 * (t - M.ck.t) / (now - M.ck.w)) + '%'});
-     M.ck = {t: t, w: now};
-    }
-   }
-  } catch (e) { M.ck = null; }
   const s = M.FN.srvGet(), now2 = Date.now();
   if (s !== M.srv) { M.srv = s; M.srvAt = now2; }
-  M.FN.tick(M.srvAt && now2 - M.srvAt < 2000 ? 1 : 0);
-  const out = [];
-  for (let i = 0; i < 40 && M.FN.pop(M.evp); i++) {
-   const v = [];
-   for (let j = 0; j < 10; j++) v.push(M.evp.add(j * 4).readS32());
-   out.push(v);
+  const live = !!(M.srvAt && now2 - M.srvAt < 2000);
+  if (live && (!M.ck || now2 < M.ck.w || now2 - M.ck.w >= 10000)) {
+   /* Server time comes from the existing native frame hook. Never dereference
+      a disappearing level pointer in JS during a map transition. */
+   const t = M.FN.serverTime(), elapsed = M.ck && now2 - M.ck.w;
+   if (t > 0 && elapsed > 0 && t >= M.ck.t) {
+    log({msg: 'svclock wall ' + elapsed + ' server ' + (t - M.ck.t) + ' ratio ' + Math.round(100 * (t - M.ck.t) / elapsed) + '%'});
+   }
+   M.ck = {t:t,w:now2};
   }
-  /* 日志落到 /sdcard（FUSE，走的是调 tick 的主线程）：事件按 kind 封顶后 line() 返回 null，
-     以前照样 log({msg:null, ev:[...]})，等于每拍最多 40 次 open/write/close —— 一局下来几千次
-     同步写。这里只写真正要显示的行；被封掉的只累加，30 s 汇总一行，别把 FUSE 塞进帧里。 */
+  if (live || M.wasLive) M.FN.tick(live ? 1 : 0);
+  M.wasLive = live;
+  const count = M.FN.drain(M.evp, EVENT_BATCH);
   let shown = 0, hidden = 0;
-  for (const v of out) {
-   const s = line(v);
-   if (s) { log({msg: s, ev: v}); shown++; } else hidden++;
+  if (count) {
+   const words = new Int32Array(M.evp.readByteArray(count * EVENT_WORDS * 4));
+   for (let i = 0; i < words.length; i += EVENT_WORDS) {
+    const v = words.subarray(i, i + EVENT_WORDS);
+    const msg = line(v);
+    if (msg) { log({msg: msg, ev: Array.from(v)}); shown++; } else hidden++;
+   }
   }
   M.capHidden = (M.capHidden || 0) + hidden;
   if (M.capHidden && now2 - (M.capAt || 0) >= 30000) {
@@ -289,7 +301,7 @@ function guard() {
    log({msg: 'br events: ' + M.capHidden + ' suppressed by the per-kind cap'});
    M.capHidden = 0;
   }
-  return {ok: true, srv: M.srv, live: !!(M.srvAt && now2 - M.srvAt < 2000), events: out.length, shown: shown, hidden: hidden};
+  return {ok: true, srv: M.srv, live: live, events: count, shown: shown, hidden: hidden};
  }
 
  /* 事件 -> 一行人话（老外 brdLine 的原文映射；诊断用） */
@@ -346,17 +358,19 @@ function line(v) {
 
  function state() {
   return {inited: !!M.cm, stateSize: M.size, srv: M.srv, live: !!(M.srvAt && Date.now() - M.srvAt < 2000),
-          hb: M.hb, hbHook: !!M.hbHook, dropHook: !!M.dropHook, onlineLast: M.onlineLast, counts: M.n,
+          hb: M.hb, hbHook: !!M.hbHook, dropHook: !!M.dropHook, goalHook: !!M.goalHook,
+          onlineLast: M.onlineLast, counts: M.n,
           base: M.base ? M.base.toString() : null, config: M.cfgp ? M.cfgp.toString() : null};
  }
 
  function stop() {
   hbDetach(); dropsDetach();
+  if (M.goalHook) { try { M.goalHook.detach(); } catch (e) {} M.goalHook = null; delete HOOKED.goal_drain; }
   M.cm = null; M.FN = {}; M.keep = []; M.hb = null; M.srv = -1; M.srvAt = 0;
   return {ok: true};
  }
 
- return {version: 'foreign_new/brd.txt@2026-12-12 (734 lines)', code: CODE, data: DATA,
+ return {version: 'foreign_new/brd.txt@2026-12-12 (734 lines) + [goalq] from 202612242334', code: CODE, data: DATA,
          guard: guard, init: init, apply: apply, realistic: realistic, match: match,
          brMap: brMap, landed: landed, frameHandler: frameHandler,
          hbAttach: hbAttach, hbDetach: hbDetach, dropsAttach: dropsAttach, dropsDetach: dropsDetach,

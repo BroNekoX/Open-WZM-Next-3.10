@@ -26,7 +26,6 @@
       'use strict';
       const L='wzm-thr';
       const CONFIG='/sdcard/Android/data/com.activision.callofduty.wzm310x/files/config.json';
-      const LOCAL='/data/user/0/com.activision.callofduty.wzm310x/files/local-settings.json';
       const GAME=/^(WZM_Main|Present|Backend|RenderThread|Worker[0-9]+|PSO Worker[0-9]+|Thread-[0-9]+)$/;
       const FRAME=/^(WZM_Main|RenderThread)$/;
       const OWN=/^(gum-js-loop|gmain|gdbus|pool-spawner|frida-gadget|WZM Lab)/;
@@ -39,27 +38,12 @@
         pinned:0,activePins:0,topo:null,errs:0,pins:[],tids:{}};
       let A=null, HZ=0;
       function readText(p){try{return File.readAllText(p)||'';}catch(e){return '';}}
+      /* config.sched is the scheduled setting actually read by labGuard and written immediately
+         by labSetThreadSetting. local-settings is baseline-owned and debounced; reading its
+         gfx.thread here could revert a newer config after a quick restart. */
       function savedThread(){
-       const txt=readText(LOCAL); if(!txt)return null;
-       try{
-        const j=JSON.parse(txt), s=j&&j.settings;
-        if(!s||typeof s!=='object')return null;
-        let v=(s.gfx&&typeof s.gfx==='object')?s.gfx.thread:undefined;
-        if(typeof v!=='number'||!isFinite(v))v=s.thread;
-        if(typeof v!=='number'||!isFinite(v))return null;
-        return v===1?1:0;
-       }catch(e){return null;}
-      }
-      function persistLocal(want){
-       try{
-        const txt=readText(LOCAL); if(!txt)return false;
-        const j=JSON.parse(txt), s=j&&j.settings;
-        if(!s||typeof s!=='object')return false;
-        s.thread=want;
-        if(s.gfx&&typeof s.gfx==='object')s.gfx.thread=want;
-        File.writeAllText(LOCAL+'.tmp',JSON.stringify(j));
-        return typeof File.rename==='function'&&File.rename(LOCAL+'.tmp',LOCAL)===0;
-       }catch(e){return false;}
+       const txt=readText(CONFIG); if(!txt)return null;
+       try{const j=JSON.parse(txt);return j&&j.sched===true?1:0;}catch(e){return null;}
       }
       function api(){
        if(A)return A;
@@ -300,19 +284,9 @@
       }
       setTimeout(function(){
        try{
-        const local=savedThread();
-        if(local!==null){
-         if(typeof globalThis.labSetThreadSetting==='function'){
-          try{globalThis.labSetThreadSetting(local);}
-          catch(e){log(L,{error:'boot-config',e:String((e&&e.message)||e).slice(0,80)});}
-         }
-         if(local===1)apply(1);
-         return;
-        }
-        const cfg=JSON.parse(File.readAllText(CONFIG));
-        if(cfg&&cfg.sched===true)apply(1);
+        if(savedThread()===1)apply(1);
        }catch(e){}
       },0);
-      return {apply:apply,start:start,stop:stop,status:status,scan:scan,persistLocal:persistLocal};
+      return {apply:apply,start:start,stop:stop,status:status,scan:scan};
      })();
     }

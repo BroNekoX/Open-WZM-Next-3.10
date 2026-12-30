@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="wzm-next" content="{{WZM_NEXT_VERSION}}">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#040504">
 <title>Call of Duty®: Warzone™ Mobile</title>
@@ -272,23 +273,35 @@ body.is-ready .dock{opacity:1;transform:none}
 .boot__inner{
   position:relative;z-index:1;
   display:flex;flex-direction:column;align-items:center;
-  gap:clamp(18px,3.2vmin,34px);
+  gap:0;
   transform:translateY(-5vh);
   animation:bootIn 1.2s .05s var(--ease) both;
   transition:opacity .5s ease,transform .6s var(--ease);
 }
 .boot.is-out .boot__inner{opacity:0;transform:translateY(-5vh) scale(.985)}
+/* 分离带：标志与状态组各向中心轴外侧推，标志上移、文案下移。 */
 .boot__logo{
   height:clamp(76px,15.5vmin,156px);width:auto;
+  margin-bottom:clamp(64px,13vh,132px);
   filter:drop-shadow(0 10px 40px rgba(0,0,0,.9)) drop-shadow(0 0 50px rgba(255,255,255,.10));
 }
-.boot__line{display:flex;align-items:center;gap:clamp(10px,1.5vmin,15px)}
-.boot__gif{
-  width:clamp(22px,3vmin,30px);height:clamp(22px,3vmin,30px);
-  object-fit:contain;mix-blend-mode:screen;
+/* 状态组：短横线贴在文案正上方，跟着状态组一起排，不是浮在远处的分隔。 */
+.boot__status{display:flex;flex-direction:column;align-items:center;gap:clamp(8px,1.3vmin,12px)}
+.boot__rule{
+  width:clamp(26px,4.6vmin,40px);height:2px;
+  background:linear-gradient(90deg,rgba(255,255,255,.22),rgba(255,255,255,.92) 50%,rgba(255,255,255,.22));
+  box-shadow:0 0 12px rgba(255,255,255,.22);
 }
-.boot__txt{font-size:clamp(13px,1.75vmin,17px);color:rgba(255,255,255,.70);letter-spacing:.06em}
+.boot__txt{font-size:clamp(13px,1.75vmin,17px);color:rgba(255,255,255,.70);letter-spacing:.06em;text-align:center}
 .boot__txt b{font-family:var(--disp);font-weight:400;letter-spacing:.07em;color:#fff}
+/* 加载标志：右下角，抬到最底部状态栏（.meta，z-index 130）之上，不与版本文字重叠。 */
+.boot__gif{
+  position:absolute;z-index:2;
+  right:calc(env(safe-area-inset-right,0px) + var(--edge));
+  bottom:calc(env(safe-area-inset-bottom,0px) + clamp(30px,5.4vh,56px));
+  width:clamp(26px,3.6vmin,38px);height:clamp(26px,3.6vmin,38px);
+  object-fit:contain;mix-blend-mode:screen;opacity:.92;
+}
 
 /* ---------- 最底部状态 ---------- */
 .meta{
@@ -305,13 +318,7 @@ body.is-done .meta{opacity:0}
 .meta__code{display:flex;align-items:baseline;gap:1px;font-family:var(--num);letter-spacing:0}
 .meta__code b{font-weight:400}
 .meta__code i{font-style:normal;font-family:var(--num);color:rgba(255,255,255,.9)}
-.meta__net{display:flex;align-items:center;gap:7px}
-.meta__net i{
-  width:5px;height:5px;flex:none;background:#84BC6C;
-  box-shadow:0 0 8px rgba(132,188,108,.9);
-}
-.meta__net.is-off i{background:#8A8F88;box-shadow:none}
-.meta__net b{font-weight:400;color:#fff}
+.meta__version{font-family:var(--sans);letter-spacing:.035em;white-space:nowrap}
 
 @keyframes bootIn{from{opacity:0;transform:translateY(-5vh) scale(.97)}to{opacity:1;transform:translateY(-5vh)}}
 @keyframes riseIn{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:none}}
@@ -646,11 +653,12 @@ body.lab-done .dock{display:none}
 <div class="boot" id="boot">
   <div class="boot__inner">
     <img class="boot__logo" src="source/wzm-logo.png" alt="Call of Duty: Warzone Mobile">
-    <div class="boot__line">
-      <img class="boot__gif" src="source/wzm-loading.gif" alt="">
-      <span class="boot__txt">正在登入 <b>Warzone Mobile</b></span>
+    <div class="boot__status">
+      <span class="boot__rule" aria-hidden="true"></span>
+      <span class="boot__txt" id="bootState" role="status" aria-live="polite">正在登入 <b>Warzone Mobile</b></span>
     </div>
   </div>
+  <img class="boot__gif" src="source/wzm-loading.gif" alt="">
 </div>
 
 <div id="app">
@@ -798,11 +806,17 @@ body.lab-done .dock{display:none}
           <div class="optrow">
             <div class="optrow__main"><span class="optrow__t">本地对局</span><span class="optrow__d">大厅内选择模式与地图</span></div>
           </div>
-          <div class="optrow">
-            <div class="optrow__main"><span class="optrow__t">Recomp Mod</span><span class="optrow__d" id="labModVer">当前版本：内置</span></div>
-            <button class="optact" type="button" id="labUpdCheck">检查更新</button>
+          <div class="rescard">
+            <div class="rescard__hd"><h3>图形驱动 · 实验</h3><span class="resbadge" id="gdrvBadge">探测中</span></div>
+            <p class="optnote">面向高级玩家：默认使用手机原厂驱动。可导入 Mesa Turnip 等安卓 Vulkan 驱动 .zip（含 meta.json 与 libvulkan 驱动库）；可能更快或修复画面，也可能不兼容。若下次启动失败会自动回到原厂驱动。</p>
+            <p class="optnote" id="gdrvInfo">等待游戏状态</p>
+            <div class="optrow">
+              <div class="optrow__main"><span class="optrow__t">导入驱动包</span><span class="optrow__d">从文件选择器挑选 .zip，只保存在应用私有目录</span></div>
+              <button class="optact optact--primary" type="button" id="gdrvPick" disabled>选择文件</button>
+            </div>
+            <div class="resmaplist" id="gdrvList"><p class="optnote">等待游戏状态</p></div>
+            <p class="optnote">切换驱动会重启游戏；自定义驱动运行时，基于原厂 libvulkan 的实验性帧率/GPU 批处理注入会自动让路。Turnip 在佛丹斯克等大地图可能耗尽内存；连续两次启动未到主菜单会自动选回原厂。</p>
           </div>
-          <p class="optnote" id="labUpdMsg">检查更新走 GitHub 镜像（gh-proxy）。</p>
           <p class="optnote">进入大厅后即可使用，不弹窗、不跳转。</p>
         </section>
         <section class="optpage" data-pane="name" id="optName" aria-label="改名" tabindex="-1">
@@ -813,7 +827,7 @@ body.lab-done .dock{display:none}
           <p class="optnote">保存后写入本地，下次启动游戏生效。启动页与大厅「高级设置 → 改名」共用同一个名字。</p>
         </section>
         <section class="optpage" data-pane="about" id="optAbout" aria-label="关于" tabindex="-1">
-          <p class="about__lead"><b>WZM Next Project</b></p>
+          <p class="about__lead"><b>WZM Next Project</b>　<span id="aboutVersion"></span></p>
           <p class="about__tag">使命召唤：战区手游 3.10 国内版 · 离线改造　|　仅替换脚本层，无需联网与账号</p>
 
           <div class="vhd">离线版特色</div>
@@ -835,6 +849,7 @@ body.lab-done .dock{display:none}
             <li><b>WZM Recomp</b>：基于该版本深度优化打造。开发者：Takure</li>
             <li><b>WZM-yueye(pro)</b>: 参考一些功能。开发者：月野枫溪</li>
             <li><b>WZM工具箱</b>：参考一些功能。开发者：Iris</li>
+            <li><b>WZM3.10-KSR（iOS）</b>：参考 iOS 版实现。作者：KingSoftRain</li>
           </ul>
 
           <ul class="log log--foot">
@@ -853,11 +868,10 @@ body.lab-done .dock{display:none}
 
 <div id="lab-shim" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden;opacity:0">
   <span id="stage"></span><span id="detail"></span><span id="fence"></span>
-  <span id="online"></span>
 </div>
 <div class="meta" id="meta">
   <span class="meta__code"><b id="codeNum">0</b>:<i id="codeName">boot</i></span>
-  <span class="meta__net" id="net"><i></i>状态：<b id="netTxt">离线</b></span>
+  <span class="meta__version" id="buildVersion"></span>
 </div>
 
 <audio id="bgm" src="source/bgm.mp3" loop preload="auto"></audio>
@@ -929,7 +943,8 @@ body.lab-done .dock{display:none}
                 'CDNICellularDownloadPopup', 'CDNICellularOptionalDownloadPopup', 'CDNIPromptMessage',
                 'CDNIPromptName'];
   /* v5：每秒轮询完整 11 字段，直到 isCDNIFinished / prompt 真正成立才发 fence 并停表。
-     没有 90s 静默窗口；轮转字段会让展示/蜂窝判断读到旧值。 */
+     不要“静默窗口”：实测进入 FinalizeFileSystemDB 后停问，画面卡在 73% 两分钟，
+     isCDNIFinished/进度也不会再更新；页面必须持续读真值。 */
   function pollTick() {
     for (var i = 0; i < FIELDS.length; i++) q(FIELDS[i]);
   }
@@ -989,7 +1004,7 @@ body.lab-done .dock{display:none}
     var detailEl = $('detail'); if (detailEl && state.CDNIStateString !== undefined) detailEl.textContent = state.CDNIStateString || '—';
     var fenceEl = $('fence');
     if (fenceEl) fenceEl.textContent = state.isPreloginFencePassed === undefined ? '—' : (state.isPreloginFencePassed ? '已通过' : '等待中');
-    var onlineEl = $('online'); if (onlineEl) onlineEl.textContent = navigator.onLine === false ? '无网络' : '在线';
+
     var got = Number(state.GetDownloadedSizeInBytes), tot = Number(state.GetTotalSizeToDownload);
     var sizeEl = $('size'), fillEl = $('fill'), pctEl = $('pct');
     if (sizeEl) {
@@ -1059,7 +1074,7 @@ body.lab-done .dock{display:none}
 </script>
 <script>
 /* ===== 展示层（只搬运，不改原版逻辑） =====
-   原版脚本写入：#stage=CDNIStateEnum 数字、#fill=进度、#size=字节/百分比、#online=网络
+   原版脚本写入：#stage=CDNIStateEnum 数字、#fill=进度、#size=字节/百分比
    这里做三件事：把数字状态显示到左下角、按状态推进进度条、状态 6 时整体呈现 */
 (function () {
   /* CDNIStateString 是引擎自己的阶段名（实测 CacheValidation → FetchingManifest → EnterFrontEnd → Idle）。
@@ -1076,10 +1091,11 @@ body.lab-done .dock{display:none}
 
   var boot = $('boot'), fill = $('fill'), pct = $('pct'), size = $('size');
   var code = $('codeNum'), name = $('codeName');
-  var online = $('online'), netTxt = $('netTxt');
+  var version = document.querySelector('meta[name="wzm-next"]').content;
+  $('aboutVersion').textContent = $('buildVersion').textContent = version;
   var stage = $('stage');
 
-  var shown = false, lastCode = -1, lastW = '', lastNet = '';
+  var shown = false, lastCode = -1, lastW = '';
 
   function reveal() {
     if (shown) return;
@@ -1129,11 +1145,6 @@ body.lab-done .dock{display:none}
     if (w === '100%') reveal();
 
     if (lastCode >= 26) bar(100);
-    var t = online ? (online.textContent || '').trim() : '';
-    if (t && t !== lastNet) {
-      lastNet = t;
-      if (netTxt) netTxt.textContent = (t === '无网络' || t === '离线') ? '离线' : '在线';
-    }
   }, 250);
 
   setTimeout(reveal, 12000);                      /* 兜底：状态一直不来也不至于黑着 */
@@ -1303,21 +1314,69 @@ body.lab-done .dock{display:none}
     var installed = 0, anyBusy = maps.some(function (m) { return !!m.busy; }), h = '';
     maps.forEach(function (m) {
       if (m.installed) installed++;
-      var desc;
+      var desc, label, act = 'install';
       if (m.busy) desc = '下载并构建 ' + Math.max(0, Math.min(100, Number(m.pct) || 0)) + '%';
       else if (m.last && m.last.state === 'error') desc = '失败：' + String(m.last.err || '未知错误');
       else if (m.last && m.last.state === 'removed') desc = '已移除，重启后从地图列表消失';
+      else if (m.installed && m.update) desc = '检测到新版地图包，更新后重启生效';
       else if (m.installed) desc = '已安装，重启后进入地图列表';
       else desc = '下载约 ' + resSize(m.dl) + ' · 占用约 ' + resSize(m.size || m.out);
-      var label = m.installed ? '移除' : '安装';
-      var disabled = !!m.busy || (!m.installed && anyBusy) || (m.installed && anyBusy);
+      if (m.busy) { label = '处理中'; act = 'install'; }
+      else if (m.installed && m.update) { label = (m.last && m.last.state === 'error') ? '重试更新' : '更新'; act = 'install'; }
+      else if (m.installed) { label = '移除'; act = 'remove'; }
+      else { label = (m.last && m.last.state === 'error') ? '重试' : '安装'; act = 'install'; }
+      var disabled = !!m.busy || anyBusy;
+      var primary = act === 'install';
       h += '<div class="resmap"><div class="resmap__main"><span class="resmap__name">' + resEsc(m.name || m.ref) +
         '</span><span class="resmap__detail">' + resEsc(desc) + '</span></div><div class="resmap__acts">' +
-        '<button class="optact' + (m.installed ? '' : ' optact--primary') + '" type="button" data-omap="' + resEsc(m.ref) +
-        '" data-act="' + (m.installed ? 'remove' : 'install') + '"' + (disabled ? ' disabled' : '') + '>' + label + '</button></div></div>';
+        '<button class="optact' + (primary ? ' optact--primary' : '') + '" type="button" data-omap="' + resEsc(m.ref) +
+        '" data-act="' + act + '"' + (disabled ? ' disabled' : '') + '>' + label + '</button></div></div>';
     });
     list.innerHTML = h;
     resBadge('resMapBadge', installed + ' / ' + maps.length + ' 已安装', installed === maps.length ? 'is-ok' : '');
+  }
+  function gdrvRender(g) {
+    var list = $('gdrvList'), badge = $('gdrvBadge'), info = $('gdrvInfo'), pick = $('gdrvPick');
+    if (!g || typeof g !== 'object') {
+      resBadge('gdrvBadge', '等待游戏', '');
+      if (info) info.textContent = '主菜单桥接尚未返回驱动状态';
+      if (pick) pick.disabled = true;
+      return;
+    }
+    if (g.show === false) {
+      resBadge('gdrvBadge', '仅 Adreno / Android 10+', '');
+      if (info) info.textContent = '本机不满足自定义驱动加载条件，继续使用手机原厂驱动。';
+      if (pick) pick.disabled = true;
+      if (list) list.innerHTML = '<p class="optnote">无需更改，原厂驱动保持默认。</p>';
+      return;
+    }
+    var items = Array.isArray(g.list) ? g.list : [], used = String(g.used || ''), active = String(g.active || '');
+    var byId = {}, curName = '手机原厂驱动', nextName = '手机原厂驱动', i;
+    for (i = 0; i < items.length; i++) { byId[items[i].id] = items[i]; if (items[i].id === used) curName = items[i].name; if (items[i].id === active) nextName = items[i].name; }
+    if (g.busy === 'install') resBadge('gdrvBadge', '正在解压安装…', 'is-warn');
+    else if (g.busy === 'pick') resBadge('gdrvBadge', '等待选择文件', 'is-warn');
+    else if (g.err) resBadge('gdrvBadge', '操作失败', 'is-err');
+    else if (used) resBadge('gdrvBadge', '自定义驱动运行中', 'is-warn');
+    else resBadge('gdrvBadge', '手机原厂驱动', 'is-ok');
+    var text = '当前运行：' + curName + (g.gpu ? '（' + g.gpu + '）' : '') + '　·　下次启动：' + nextName;
+    if (g.msg) text += ' — ' + g.msg;
+    if (g.bad) text += '；上次启动失败已回退：' + g.bad.name + '（' + g.bad.why + '）';
+    if (g.lost) text += '；局内曾报告设备丢失：' + g.lost;
+    if (g.err) text += '；' + g.err;
+    if (info) info.textContent = text;
+    if (pick) pick.disabled = !!g.busy;
+    if (!list) return;
+    var h = '<div class="resmap"><div class="resmap__main"><span class="resmap__name">手机原厂驱动' +
+      (used === '' ? ' · 运行中' : '') + '</span><span class="resmap__detail">Android / 高通官方驱动，默认零改动</span></div>' +
+      '<div class="resmap__acts"><button class="optact" type="button" data-gdrv="use" data-id=""' + (g.busy || active === '' ? ' disabled' : '') + '>' + (active === '' ? '已选中' : '使用') + '</button></div></div>';
+    for (i = 0; i < items.length; i++) {
+      var d = items[i], isUsed = d.id === used, isActive = d.id === active;
+      h += '<div class="resmap"><div class="resmap__main"><span class="resmap__name">' + resEsc(d.name) + (isUsed ? ' · 运行中' : '') +
+        '</span><span class="resmap__detail">' + resEsc(d.info || d.id) + '</span></div><div class="resmap__acts">' +
+        '<button class="optact' + (isActive ? '' : ' optact--primary') + '" type="button" data-gdrv="use" data-id="' + resEsc(d.id) + '"' + (g.busy || isActive ? ' disabled' : '') + '>' + (isActive ? '已选中' : '使用') + '</button>' +
+        '<button class="optact" type="button" data-gdrv="remove" data-id="' + resEsc(d.id) + '"' + (g.busy ? ' disabled' : '') + '>移除</button></div></div>';
+    }
+    list.innerHTML = h;
   }
   function resRender() {
     var s = resState;
@@ -1414,6 +1473,7 @@ body.lab-done .dock{display:none}
     }
 
     resMapList(s.omap);
+    gdrvRender(s.gdrv);
     resText('resError', resBad >= 3 ? '未连接游戏资源桥：请确认模组已启用并重启。' : '');
   }
   function resPollOnce() {
@@ -1491,6 +1551,12 @@ body.lab-done .dock{display:none}
     if (!b || b.disabled) return;
     resCmd({ a: 'omap', v: b.getAttribute('data-act'), ref: b.getAttribute('data-omap') });
   });
+  if ($('gdrvPick')) $('gdrvPick').addEventListener('click', function () { resCmd({ a: 'gdrv', v: 'pick' }); });
+  if ($('gdrvList')) $('gdrvList').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-gdrv]') : null;
+    if (!b || b.disabled) return;
+    resCmd({ a: 'gdrv', v: b.getAttribute('data-gdrv'), id: b.getAttribute('data-id') || '' });
+  });
   setTimeout(function () { if (window.labWzmPost) window.labWzmPost({ a: 'opened' }); }, 200);
   setTimeout(function () {
     if (!window.labWzmQuery) return;
@@ -1501,24 +1567,6 @@ body.lab-done .dock{display:none}
   }, 800);
 
   /* 改名：写 localStorage，同时通知引擎 */
-  /* 检查更新：读 GitHub release（走 gh-proxy 镜像），拿不到就当离线 */
-  var UPD_API = 'https://gh-proxy.com/https://api.github.com/repos/Warzone-Mobile-Recompiled/wzm-releases/releases/latest';
-  var updBtn = $('labUpdCheck'), updMsg = $('labUpdMsg'), modVer = $('labModVer');
-  if (updBtn && updBtn.addEventListener) updBtn.addEventListener('click', function () {
-    if (updBtn.disabled) return;
-    updBtn.disabled = true;
-    if (updMsg) updMsg.textContent = '正在检查…';
-    var finish = function (t) { if (updMsg) updMsg.textContent = t; updBtn.disabled = false; };
-    var to = setTimeout(function () { finish('检查超时：当前网络打不开镜像，稍后再试。'); }, 12000);
-    try {
-      fetch(UPD_API, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
-        clearTimeout(to);
-        var tag = (j && (j.tag_name || j.name)) || '';
-        if (tag) { if (modVer) modVer.textContent = '当前版本：内置 · 远端 ' + tag; finish('远端最新：' + tag); }
-        else finish('镜像返回的内容无法识别。');
-      }).catch(function () { clearTimeout(to); finish('检查失败（离线或镜像不可用）。'); });
-    } catch (e) { clearTimeout(to); finish('检查失败：' + e); }
-  });
   var nameIn = $('labName'), nameSave = $('labNameSave');
   if (nameIn && nameSave) {
     nameIn.addEventListener('input', function () { nameDirty = true; });
