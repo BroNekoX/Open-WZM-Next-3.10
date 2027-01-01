@@ -91,7 +91,6 @@ if(!globalThis.labFrameDispatch){
 if(!globalThis.labLanSession){globalThis.labLanSession={guest:false,revision:0,guestGoneAt:0};}
 globalThis.labLanCancelJoin=function(why){
  var had=!!globalThis.labLanPendingJoin;
- if(globalThis.labLanPendingTimer){clearInterval(globalThis.labLanPendingTimer);globalThis.labLanPendingTimer=null;}
  globalThis.labLanPendingJoin=null;
  if(had){try{log('wzm-lan',{msg:'pending join cancelled',why:String(why||'')});}catch(_){}}
  return had;
@@ -313,7 +312,6 @@ if(!globalThis.labLanSideKeepArmed){
    }catch(e){}
   }
   function labSkTick(){
-   labLanSessionObserve();
    var w=labSkCell.readS32();
    if(w!==1&&w!==2)return;
    try{
@@ -353,6 +351,7 @@ if(!globalThis.labLanSideKeepArmed){
       try{globalThis.labLanCancelJoin('vm change');}catch(e){}
       try{if(globalThis.labLan.resetVm)globalThis.labLan.resetVm();log('wzm-lan',{msg:'vm state reset'});}catch(e){}
      }
+     labLanSessionObserve();
      try{labSkOrig(L);}catch(e){if(!labSk.err)labSk.err=String(e&&e.message||e).slice(0,160);}
      var labSkRes=String(globalThis.labLastResult||'');
      if(labSkRes.indexOf('sidekeep:')===0){
@@ -465,7 +464,10 @@ if(!globalThis.labLanProbeArmed){
   };
   P.tick=function(){
    try{
-    /* 2026-12-20: 命中/击杀音效的 localClientNum 共用这一拍读一次（同 500ms 周期）。 */
+    /* 只在脚本线程采集网卡快照；房间扫描、加入和 Lua 仍由帧末线程独占。 */
+    var gs=globalThis.labLanGuestStats,lan=globalThis.labLan;
+    if(gs)gs.tick();
+    if(lan)lan.refreshNet();
     try{var labSnd=globalThis.labSndRep;if(labSnd&&typeof labSnd.refreshCN==='function')labSnd.refreshCN();}catch(_e){}
     var o=P.pick();
     var k=[o.vm,o.inm,o.hw,o.st,o.sv,o.skw,o.sets,o.fs,o.kicks,o.ref,o.err].join('|');
@@ -478,12 +480,8 @@ if(!globalThis.labLanProbeArmed){
 }
 
 
-/* 10) 加入别人的房间前，先离开自己当前所在的 party。
- * 证据：otherwzm 202612170057 js:1133-1146 的 join 分支——inParty(party,me)&1 时，若同一个厅就跳过；
- * 否则 lan.mk(tmp,v,0x1e); lan.leave(party,tmp); 再 lanJoin。我们“停止主机”后 1 s 的 labTick
- * 会 xstartprivateparty 把本机私人大厅拉回，所以停止主机后再点“加入”仍 inParty，直接 lanJoin
- * 被拒就是界面上的“无法连接到主机”。这里挂 lanJoin 入口，入参的 session 正是 baseline 填好的 rec。
- * proto/首字见 abi/3.10-cn.json 的 lan_* 条目；除 inParty/sameParty 返回位外不解释别的位。 */
+/* 10) static: otherwzm 202701010023 js:4216–4229，先检查同房，再离开旧 party。
+ * 列表和 IP 共用唯一提交入口；不能在入口再挂一次 leave。原型见 abi/3.10-cn.json。 */
 if(!globalThis.labLanJoinLeaveArmed){
  globalThis.labLanJoinLeaveArmed=1;
  try{
@@ -507,7 +505,9 @@ if(!globalThis.labLanJoinLeaveArmed){
     var v=Memory.alloc(8);v.writeU64(labLjReason.readU64());
     labLjMk(tmp,v,0x1e);
     labLjLeave(party,tmp);
-    var still=0;try{still=labLjInParty(party,me)&1;}catch(_){}
+    /* leave 可换掉当前 party，不能解引用离开前的对象。 */
+    var current=labLjPartySlot.readPointer();
+    var still=current.isNull()?0:labLjInParty(current,labLjMe())&1;
     s.left++;
     if(globalThis.labLanHostWanted===true){globalThis.labLanHostWanted=false;log('wzm-lan',{msg:'join cleanup: hostWanted cleared'});}
     var jsess=globalThis.labLanSession;if(jsess){jsess.guest=false;jsess.guestGoneAt=0;jsess.revision++;}
@@ -515,8 +515,6 @@ if(!globalThis.labLanJoinLeaveArmed){
     return {ok:still===0,left:1,still:still};
    }catch(e){s.err=String(e&&e.message||e).slice(0,160);log('wzm-lan',{msg:'join cleanup failed: '+s.err});return {ok:false,err:s.err};}
   };
-  /* 其它 lanJoin 入口（joinip 等）没经过 search-first 分支时走这里；清理逻辑只留 helper 一份。 */
-  Interceptor.attach(labLjB.add(0x14c76f8),{onEnter:function(a){try{labLanJoinPrepare(a[1]);}catch(_){}}});
  }catch(e){try{log('wzm-lan',{msg:'join cleanup install failed: '+String(e&&e.message||e).slice(0,160)});}catch(_){}}
 }
 
@@ -548,7 +546,6 @@ if(!globalThis.labLanGuestStatsArmed){
     log('wzm-lobby',{msg:'stats source: '+(on?'offline profile kept (guest/host)':'normal')});
    }catch(e){if(!labGs.err){labGs.err=String(e&&e.message||e).slice(0,160);try{log('wzm-lobby',{error:'gueststats: '+labGs.err});}catch(_){}}}
   };
-  labGs.timer=setInterval(labGs.tick,500);
   labGs.tick();
  }catch(e){try{log('wzm-lobby',{error:'gueststats init: '+String(e&&e.message||e).slice(0,160)});}catch(_){}}
 }

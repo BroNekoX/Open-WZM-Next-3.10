@@ -40,6 +40,7 @@ class Ptr {
   writePointer(p) { this.m.wrote.push([this.o, 'ptr', p && p.o]); return this; }
   writeS32(v) { this.m.wrote.push([this.o, 's32', v]); return this; }
   writeFloat(v) { this.m.wrote.push([this.o, 'f32', v]); return this; }
+  writeS64(v) { this.m.wrote.push([this.o, 's64', v]); return this; }
   writeDouble(v) { this.m.wrote.push([this.o, 'f64', v]); return this; }
   writeByteArray(a) { this.m.wrote.push([this.o, 'bytes', a.length]); return this; }
   readS32() { return 0; }
@@ -128,6 +129,9 @@ ok('按下 alt 后 held 有值', K0.status().held.indexOf('alt') >= 0, K0.status
 const focusHook = w.attaches.find(h => h.at.o - 0x1000 === 0x48a8058);
 focusHook.spec.onEnter([null, null, null, new Ptr(null, 0)]);
 ok('窗口失焦清掉 held', K0.status().held.length === 0, K0.status().held);
+ok('窗口失焦记录 focused=false 并取消激活', K0.status().focused === false && K0.status().active === false, K0.status());
+focusHook.spec.onEnter([null, null, null, new Ptr(null, 1)]);
+ok('窗口重获焦点记录 focused=true', K0.status().focused === true, K0.status());
 K0.press('w', true);
 K0.stop();
 ok('stop 清掉 held 和 used', K0.status().held.length === 0 && K0.status().used === false, K0.status());
@@ -164,7 +168,8 @@ for (const [mode, want] of [['none', 'no-cmodule'], ['throws', 'cmodule-failed: 
 /* ================= 6) 键位表 / 解析 ================= */
 w = makeWorld(); w.load();
 const K = w.api();
-ok('键位表 21 项（20 个动作 + free_mouse）', K.ACT.length === 21, K.ACT.length);
+ok('键位表 22 项（21 个动作 + free_mouse，含追加的 inspect）', K.ACT.length === 22, K.ACT.length);
+ok('inspect 默认键 I', K.ACT[21] && K.ACT[21][0] === 'inspect' && JSON.stringify(K.binds()[21]) === JSON.stringify(['i']), K.binds()[21]);
 ok('别名 esc->escape', K.canon('Esc') === 'escape');
 ok('别名 LShift->shift', K.canon(' LShift ') === 'shift');
 ok('大小写归一', K.canon('Mouse1') === 'mouse1');
@@ -187,6 +192,8 @@ let ps = K.padState(new Set(['w']), b0, { now: 1000 });
 ok('W -> 左摇杆上（ly=-1）', ps.ly === -1 && ps.lx === 0, ps);
 ps = K.padState(new Set(['w', 'd']), b0, { now: 1000 });
 ok('W+D -> 斜向 0.7071', Math.abs(ps.lx - 0.7071) < 1e-9 && Math.abs(ps.ly + 0.7071) < 1e-9, ps);
+ps = K.padState(new Set(['i']), b0, { now: 1000 });
+ok('I -> inspect 使用原生 D-pad 左位 0x0004', ps.buttons === 0x0004, ps.buttons);
 ps = K.padState(new Set(['space']), b0, { now: 1000 });
 ok('Space -> A 位 0x1000', ps.buttons === 0x1000, ps.buttons);
 ps = K.padState(new Set(['c']), b0, { now: 1000 });
@@ -230,9 +237,12 @@ ok('提示 [LMB]', K.prompt('mouse1') === '[LMB]');
 
 /* ================= 10) 设置页键码 <-> 键名 / 数值键位 ================= */
 const PAIRS = [[900, 'Mouse1'], [901, 'Mouse2'], [51, 'W'], [29, 'A'], [47, 'S'], [32, 'D'],
-               [62, 'Space'], [113, 'Ctrl'], [59, 'Shift'], [34, 'F'], [35, 'G'], [50, 'V'],
-               [61, 'Tab'], [-1, 'None']];
-ok('候选键 14 项（与设置页 STG_KBM_KEYS 同表）', K.KEY.length === 14, K.KEY.length);
+               [62, 'Space'], [113, 'Ctrl'], [59, 'Shift'], [34, 'F'], [35, 'G'], [37, 'I'], [50, 'V'],
+               [61, 'Tab'], [19, 'Up'], [20, 'Down'], [21, 'Left'], [22, 'Right'], [31, 'C'], [46, 'R'],
+               [33, 'E'], [8, '1'], [9, '2'], [45, 'Q'], [111, 'Escape'], [41, 'M'], [48, 'T'], [30, 'B'],
+               [54, 'Z'], [52, 'X'], [57, 'Alt'], [902, 'Mouse3'], [903, 'Mouse4'], [904, 'Mouse5'],
+               [905, 'WheelUp'], [906, 'WheelDown'], [-1, 'None'], [1000, 'Default']];
+ok('候选键 38 项（覆盖全部默认键、鼠标3–5/滚轮、None、Default；与设置页同表）', K.KEY.length === 38, K.KEY.length);
 ok('候选键逐项一致', JSON.stringify(K.KEY) === JSON.stringify(PAIRS), K.KEY);
 ok('keycode -> 键名 / 键名 -> keycode 来回一致',
    PAIRS.every(p => K.keyName(p[0]) === p[1] && K.keyCode(p[1]) === p[0]));
@@ -241,11 +251,146 @@ ok('None = -1', K.keyCode('None') === -1 && K.keyName(-1) === 'None');
 ok('未登记键码 -> null', K.keyName(1234) === null);
 ok('未登记键名 -> null（不猜）', K.keyCode('NoSuchKey') === null);
 
-K.applySettings({ keyboard_mouse: 1, kbm_fire: 62, kbm_jump: -1, kbm_melee: 50 });
+ok('Default=1000 是恢复默认哨兵', K.keyName(1000) === 'Default' && K.keyCode('Default') === 1000);
+ok('光标只在启用+对局+有焦点且未释放鼠标/菜单时隐藏', (() => {
+  const good = [1, 1, 1, 0, 0];
+  if (!K.cursorWanted(...good)) return false;
+  return [[0,1,1,0,0],[1,0,1,0,0],[1,1,0,0,0],[1,1,1,1,0],[1,1,1,0,1]]
+    .every(a => !K.cursorWanted(...a));
+})());
+
+K.applySettings({ keyboard_mouse: 1, kbm_fire: 62, kbm_jump: -1, kbm_melee: 50,
+                  kbm_crouch: 1000, kbm_reload: 46, kbm_free_mouse: 57,
+                  kbm_switch_weapon: 905, kbm_tactical: 45, kbm_menu: 111, kbm_dpad_up: 48, kbm_inspect: 37 });
+ok('Default 清除覆盖并恢复多键默认 C,Ctrl', JSON.stringify(K.binds()[7]) === JSON.stringify(['c', 'ctrl']), K.binds()[7]);
+ok('新候选 R -> reload', JSON.stringify(K.binds()[9]) === JSON.stringify(['r']), K.binds()[9]);
+ok('新候选 Alt -> free_mouse', JSON.stringify(K.binds()[20]) === JSON.stringify(['alt']), K.binds()[20]);
+ok('私有码 WheelUp -> switch_weapon', JSON.stringify(K.binds()[10]) === JSON.stringify(['wheelup']), K.binds()[10]);
+ok('新候选 Q -> tactical', JSON.stringify(K.binds()[11]) === JSON.stringify(['q']), K.binds()[11]);
+ok('新候选 Escape -> menu', JSON.stringify(K.binds()[14]) === JSON.stringify(['escape']), K.binds()[14]);
+ok('新候选 T -> dpad_up', JSON.stringify(K.binds()[16]) === JSON.stringify(['t']), K.binds()[16]);
 ok('kbm_fire=62 -> space', JSON.stringify(K.binds()[4]) === JSON.stringify(['space']), K.binds()[4]);
 ok('kbm_jump=-1 -> 空绑定', K.binds()[6].length === 0, K.binds()[6]);
 ok('kbm_melee=50 -> v', JSON.stringify(K.binds()[13]) === JSON.stringify(['v']), K.binds()[13]);
+ok('kbm_inspect=37 -> I', JSON.stringify(K.binds()[21]) === JSON.stringify(['i']), K.binds()[21]);
 ok('数值键位只改当前动作', JSON.stringify(K.binds()[0]) === JSON.stringify(['w', 'up']), K.binds()[0]);
 ok('applySettings 收到 keyboard_mouse', K.status().cfg.keyboard_mouse === 1, K.status().cfg.keyboard_mouse);
 
+/* ================= 11) 菜单/失焦边界：按住状态不能跨边界变成对局输入 ================= */
+w = makeWorld(); w.load();
+const IB = w.api();
+IB.boot({ enable: true, settings: { keyboard_mouse: 1 } });
+globalThis.labInMatch = 1;
+ok('对局内首次 W 按下归虚拟手柄', IB.keyInput('w', true, 0) === true && IB.status().held.includes('w'));
+IB.push();
+ok('W 进入 active', IB.status().active === true, IB.status());
+const lost = w.attaches.find(h => h.at.o - 0x1000 === 0x48a8058);
+lost.spec.onEnter([null, null, null, new Ptr(null, 0)]);
+ok('失焦立即清空 held 并记录 blocked', IB.status().held.length === 0 && IB.status().blocked.includes('w') && IB.status().active === false, IB.status());
+lost.spec.onEnter([null, null, null, new Ptr(null, 1)]);
+ok('失焦后的键盘长按重复不会复活', IB.keyInput('w', true, 1) === false && IB.status().held.length === 0);
+IB.push();
+ok('重复事件后仍然 inactive', IB.status().active === false, IB.status());
+ok('重新新按下才对局生效', IB.keyInput('w', true, 0) === true && IB.status().held.includes('w'));
+IB.push();
+ok('重新按下 active', IB.status().active === true);
+ok('松开 synthetic W', IB.keyInput('w', false, 0) === true && IB.status().held.length === 0);
+
+ok('进入界面菜单立即释放', IB.setMenu(true) === true && IB.status().active === false && IB.status().held.length === 0);
+IB.push();
+ok('菜单内按住 W 被标记而不收集', IB.keyInput('w', true, 0) === false && IB.status().held.length === 0 && IB.status().blocked.includes('w'));
+ok('关闭菜单时旧长按重复不激活', IB.setMenu(false) === false && IB.keyInput('w', true, 1) === false && IB.status().held.length === 0);
+IB.push();
+ok('关闭菜单仍 inactive 等新按下', IB.status().active === false, IB.status());
+ok('关闭菜单后的新按下生效', IB.keyInput('w', true, 0) === true && IB.status().held.includes('w'));
+IB.keyInput('w', false, 0); IB.push();
+
+ok('对局鼠标左键进入 held', IB.mouseButtons(1) === true && IB.status().held.includes('mouse1'));
+IB.setMenu(true); IB.setMenu(false);
+ok('跨菜单仍按住的鼠标键不复用', IB.mouseButtons(1) === false && !IB.status().held.includes('mouse1') && IB.status().blocked.includes('mouse1'));
+IB.mouseButtons(0);
+ok('看到鼠标抬起后解除阻止', IB.mouseButtons(1) === true && IB.status().held.includes('mouse1'));
+IB.mouseButtons(0);
+
+ok('Alt free mouse 收集', IB.keyInput('alt', true, 0) === true);
+IB.push();
+ok('free mouse 时不应收其他键', IB.status().active === false && IB.keyInput('w', true, 0) === false && !IB.status().held.includes('w'));
+IB.keyInput('alt', false, 0); IB.push();
+ok('松开 free mouse 后不会带入 W', IB.status().active === true && !IB.status().held.includes('w'), IB.status());
+globalThis.labInMatch = 0;
+ok('离局按普通键不会创建 synthetic 状态', IB.keyInput('a', true, 0) === false && IB.keyInput('a', true, 1) === false && IB.status().held.length === 0);
+IB.stop();
+ok('stop 清掉 blocked', IB.status().blocked.length === 0 && IB.status().held.length === 0, IB.status());
+
+// Use the real request, release, focus, push and captured event handlers with a fake View.
+{
+ const w=makeWorld(), env={}, activity=ptr(1), decor=ptr(2), first=ptr(3), other=ptr(4);
+ let focus=first, granted=false, now=10000, live=0, queries=0;
+ const requests=[], releases=[];
+ const jni={
+  PushLocalFrame(){},PopLocalFrame(){},ExceptionCheck(){return false;},
+  NewGlobalRef(e,v){live++;return v;},DeleteGlobalRef(){live--;},
+  CallObjectMethodA(e,v,id){return id==='findFocus'?focus:decor;},
+  CallBooleanMethodA(e,v,id){if(id==='isFocused')return +(v===focus);if(id==='hasPointerCapture')queries++;return +granted;},
+  CallVoidMethodA(e,v,id){
+   if(id==='requestPointerCapture')requests.push(v);
+   if(id==='releasePointerCapture')releases.push(v);
+  },
+  CallIntMethodA(e,ev,id){return ev[id]||0;},
+  CallFloatMethodA(e,ev,id,args){
+   if(id==='getAxisValue')return ev[args.m.wrote.at(-1)[2]]||0;
+   if(id==='getHistoricalAxisValue'){
+    const axis=args.m.wrote.at(-1)[2],i=args.m.wrote.findLast(a=>a[0]===args.o+8)[2];
+    return ev.history[i][axis]||0;
+   }
+   return ev[id]||0;
+  },
+  FindClass(){return decor;},GetStaticMethodID(){return decor;},CallStaticObjectMethodA(){return decor;}
+ };
+ const mock=`JI=()=>jni;mid=(e,v,c,id)=>id;envNow=()=>env;kbCapSetup=()=>true;
+             return {target,KBCAP,kbCaptured,onMotion,S,boot:boot,`;
+ new Function('jni','env','Date',SRC.replace('return {boot:boot,',mock))(jni,env,{now:()=>now});
+ const api=w.api();api.boot({enable:true,settings:{keyboard_mouse:1}});
+ api.target.thiz=activity;globalThis.labInMatch=1;api.push();
+ const tick=ms=>{now+=ms;w.intervals[0].fn();};
+ const focusHook=w.attaches.find(h=>h.at.o===0x1000+api.A.focus).spec;
+ const focusChange=value=>focusHook.onEnter([env,activity,ptr(1),ptr(value)]);
+ ok('异步请求不等于捕获成功',api.status().capturePending&&!api.status().capture&&requests.length===1);
+ granted=true;tick(2400);ok('等待期间不重复申请',queries===0&&requests.length===1);
+ tick(100);tick(3000);tick(3000);
+ ok('静止时核对系统状态，保留捕获，不另起超时器',queries===3&&requests.length===1&&live===1&&api.status().capture&&!w.timeouts.length);
+ const captured=ev=>api.kbCaptured(env,{getSource:0x20004,getActionMasked:2,...ev});
+ ok('首条捕获位移直接启用视角',captured({getX:4,getY:-3})&&api.S.msx===4&&api.S.msy===-3&&api.status().active);
+ focus=other;granted=false;tick(1000);
+ ok('丢捕获后释放原 View，重新请求当前 View',requests.length===2&&requests[1]===other&&releases[0]===first&&live===1);
+ granted=true;captured({27:2,28:1});api.setMenu(true);
+ ok('菜单释放当前 View 并拒绝迟到的回调',live===0&&releases[1]===other&&!captured({getX:5})&&api.S.msx===6);
+ api.setMenu(false);focusChange(0);tick(4000);
+ ok('失焦时不捕获',live===0&&!api.status().capturePending&&requests.length===3);
+ focusChange(1);granted=false;tick(2500);tick(2500);tick(2500);tick(5000);
+ ok('拒绝时停止空转，不用透明光标伪装捕获',requests.length===6&&live===0&&api.status().pointerType===1000);
+ const rawMove=act=>api.onMotion(env,{getSource:0x2002,getActionMasked:act,getX:1920,getY:500},false);
+ rawMove(7);rawMove(7);rawMove(3);
+ ok('真实鼠标到达时重新捕获，取消旧手势不会释放请求',requests.length===7&&live===1&&api.status().capturePending);
+ granted=true;tick(2500);
+ ok('同一窗口不切后台即可恢复捕获',api.status().capture);
+ focus=first;tick(1000);
+ ok('窗口仍有捕获但焦点 View 已更换时跟随新焦点',requests.length===8&&requests.at(-1)===first&&live===1);
+ const start=api.S.msx;
+ for(let i=0;i<128;i++)captured({27:100,28:0,getX:1920});
+ ok('连续转向跨过多次屏宽，累计相对位移不受屏幕边界影响',api.S.msx===start+12800&&api.status().capture);
+ focusChange(0);focusChange(1);tick(2500);
+ ok('重新聚焦可恢复捕获',requests.length===9&&live===1&&api.status().capture);
+ const mem=api.S.mem.m, dw=()=>mem.wrote.filter(a=>a[0]===api.S.mem.o+api.KMO.kdeg);
+ const before=dw().length, x=api.S.msx, y=api.S.msy;
+ captured({getX:3,getY:-2,getHistorySize:2,history:[{27:2,28:4,0:300},{0:4,1:-1}]});
+ ok('捕获时累计批内历史位移，不能双计两套轴',api.S.msx===x+9&&api.S.msy===y+1);
+ const absolute=(x,y)=>api.onMotion(env,{getSource:0x2002,getActionMasked:7,getX:x,getY:y,getHistorySize:1,history:[{0:999,1:999}]},false);
+ absolute(200,100);absolute(201,97);
+ ok('绝对坐标只计算相邻事件差值',api.S.msx===x+10&&api.S.msy===y-2);
+ tick(100);ok('移动和定时推送不重写灵敏度',before===1&&dw().length===before);
+ api.applySettings({mouse_sensitivity:2});api.push();
+ ok('设置变更后只写一次新灵敏度',dw().length===before+1&&Math.abs(dw().at(-1)[2]-0.198)<1e-6);
+ api.stop();ok('关闭不遗留 View 引用',live===0);
+}
 console.log('OK ' + step + ' checks');

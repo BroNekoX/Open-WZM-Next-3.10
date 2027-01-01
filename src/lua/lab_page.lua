@@ -16,7 +16,7 @@ local C_HINT   = 0x6c7883
 local BOT_NAMES   = { '新兵', '普通', '老兵', '战神' }
 local SQUAD_NAMES = { [2] = '双人', [3] = '三人', [4] = '四人' }
 local BR_MAPS     = { { ref = 'mp_mgl_escape4', name = '重生岛', count = 48 },
-                      { ref = 'mp_mgl_verdansk', name = '佛丹斯科', count = 120 } }
+                      { ref = 'mp_mgl_verdansk', name = '佛丹斯科', count = 96 } }
 
 local YOFF = 72
 -- d78：自定义页的字号整体放大 30%。老版 19~26 px 在手机上明显偏小，
@@ -417,19 +417,16 @@ local function build(controller, privateTab, closeLayer, homeTab)
     -- 新的 lobby_kick 等管理命令走独立通道：baseline 的 split('|') + clean() 会截 200 字，
     -- 且丢不了带 | 的载荷；boot_pump 把它转成 'lanadmin:<seq>|op|arg' 给 JS。
     local nativeOps = (op == 'scan' or op == 'joinip' or op == 'join')
-    if nativeOps and op ~= 'scan' then
-      local ready = rawget(_G, 'ProjectWZMSystemLinkReady')
-      if type(ready) == 'function' then pcall(ready) end
-    end
     -- stop-host schedules xstartprivateparty +1s; a join in that window would have its
     -- freshly joined party wiped by the stale timer (join succeeds, then 20s later
     -- “无法连接到主机”). The join intent must cancel that one-shot before any command.
     if op == 'join' or op == 'joinip' then
-      -- 连点/在局内重进会向引擎重复提交 join（RC64 [rejoin] 记录旧版会直接崩）。已是 guest 或在 3 秒内只保留第一次请求。
+      -- 重复请求不能触发 SystemLink 初始化，尤其是 roster 尚未恢复的新 VM。
       local now = os.time()
       local st = lanState()
+      if st.joinBusy then return end
       local lastJoin = tonumber(lab.lanJoinIssuedAt) or 0
-      local alreadyGuest = tonumber(st.partyActive) == 1 and tonumber(st.partyHost) ~= 1
+      local alreadyGuest = tonumber(st.lanGuest) == 1 or (tonumber(st.partyActive) == 1 and tonumber(st.partyHost) ~= 1)
       if alreadyGuest or (now - lastJoin >= 0 and now - lastJoin < 3) then
         if type(lab.__lanLog) == 'function' then pcall(lab.__lanLog, 'lan-join', alreadyGuest and 'ignored: already in a party' or 'ignored: join debounce') end
         return
@@ -439,9 +436,12 @@ local function build(controller, privateTab, closeLayer, homeTab)
         rawset(_G, 'ProjectWZMLanRestartPartyAt', nil)
         if type(lab.__lanLog) == 'function' then pcall(lab.__lanLog, 'lan-restart', 'cancelled by join') end
       end
+      local ready = rawget(_G, 'ProjectWZMSystemLinkReady')
+      if type(ready) == 'function' then pcall(ready) end
       rawset(_G, 'ProjectWZMLanHosting', false)
       lab.lanRoomDismissed = false
       lab.lanRoomJoinAt = now
+      lab.lanExitPending = nil
     end
     lab.lanCmdSeq = (tonumber(lab.lanCmdSeq) or 0) + 1
     local a = ''
@@ -450,7 +450,10 @@ local function build(controller, privateTab, closeLayer, homeTab)
     if nativeOps then
       rawset(_G, 'ProjectWZMLanCmd', msg)
       -- 同一条 join 还要把上一间 host 的 JS 记忆关掉；走已有的 admin 出口，序号沿用同一个。
-      if op == 'join' or op == 'joinip' then lab.lanAdminCmd = tostring(lab.lanCmdSeq) .. '|lanhost|0' end
+      if op == 'join' or op == 'joinip' then
+        lab.lanJoinSeq = lab.lanCmdSeq
+        lab.lanAdminCmd = tostring(lab.lanCmdSeq) .. '|lanhost|0'
+      end
     else lab.lanAdminCmd = msg end
     -- 点了加入就回 MainMenu：Lab.lanRoomTick 会立刻盖房间层（lanRoomJoinAt 窗口内
     -- 即使 n=1 也显示“正在加入”），不让玩家再看到会闪的原生大厅。
@@ -531,8 +534,6 @@ local function build(controller, privateTab, closeLayer, homeTab)
   local modeOkInit = rawget(_G, 'ProjectWZMModeOK')
   if st.game ~= 'br' and type(modeOkInit) == 'function' and not modeOkInit(st.map, st.mpMode) then st.mpMode = 'war' end
   st.brCount = tonumber(st.brCount) or 48
-  -- 旧版本给重生岛存的是 32，看起来像「上限被砍到 32」；这里升回 48。
-  if st.map == 'mp_mgl_escape4' and st.brCount == 32 then st.brCount = 48 end
 
   local function clampCounts()
     local ff, ee = tonumber(st.friendly) or 0, tonumber(st.enemy) or 0
@@ -540,13 +541,10 @@ local function build(controller, privateTab, closeLayer, homeTab)
     if ee < 0 then ee = 0 elseif ee > 10 then ee = 10 end
     -- 两侧都为 0 是合法选择；不要再悄悄改回 1 个敌人（6.6.0 实测 0/0 能进图）。
     st.friendly, st.enemy = ff, ee
-    if st.map == 'mp_mgl_verdansk' and st.brCount > 32 then st.brCount = 32 end
-    if st.game == 'br' and st.brCount < 2 then st.brCount = 2 end
+    if st.game == 'br' and lab.brCountForMap then st.brCount = lab.brCountForMap(st.map, st.brCount) end
   end
 
-  -- 切图前先把当前 BR 图的人数存回 brCounts，切到另一张 BR 图时读回它自己的
-  -- 已存人数（没存过就沿用当前值，再由 clampCounts 按新图上限夹）。否则
-  -- 选了佛丹斯克会把 48/64 夹成 32，再切回重生岛时把用户设置覆盖成 32。
+  -- 每张 BR 图独立保存总人数，未保存的地图使用自己的默认值。
   local function saveBrCount()
     if brInfo(st.map) then
       lab.brCounts = lab.brCounts or {}
@@ -559,7 +557,7 @@ local function build(controller, privateTab, closeLayer, homeTab)
     st.map = ref
     if brInfo(ref) then
       local n = tonumber(lab.brCounts and lab.brCounts[ref])
-      if n then st.brCount = n end
+      st.brCount = lab.brCountForMap and lab.brCountForMap(ref) or n or (ref == 'mp_mgl_verdansk' and 32 or 48)
     end
   end
 
@@ -617,11 +615,7 @@ local function build(controller, privateTab, closeLayer, homeTab)
     rawset(_G, 'ProjectWZMBRCount', tonumber(st.brCount) or 0)
     rawset(_G, 'ProjectWZMFriendlyBots', st.friendly)
     rawset(_G, 'ProjectWZMEnemyBots', st.enemy)
-    local b = brInfo(st.map)
-    if b then
-      lab.brCounts = lab.brCounts or {}
-      lab.brCounts[st.map] = st.brCount
-    end
+    saveBrCount()
     if type(lab.setMatchPerspective) == 'function' then pcall(lab.setMatchPerspective, st.third) end
     if type(lab.refreshSelection) == 'function' then pcall(lab.refreshSelection) end
     -- 设置/画质/战斗都走同一个脏标记，由泵序列化后交给桥写 local-settings.json
@@ -804,11 +798,11 @@ local function build(controller, privateTab, closeLayer, homeTab)
     local brCards, mpCards = fullscreen(), fullscreen()
     mapTab:addElement(brCards) mapTab:addElement(mpCards)
     for i, m in ipairs(BR_MAPS) do
-      mapCard(brCards, 1, i, m.ref, m.name, '大逃杀 · ' .. tostring(m.count) .. ' 人', true, nil,
+      mapCard(brCards, 1, i, m.ref, m.name, '大逃杀 · 最多 ' .. tostring(m.count) .. ' 人', true, nil,
         function() st.brZombie = false selectMap(m.ref) end)
     end
     -- Third BR card: Zombie Royale on Rebirth (sub-mode zxp). It shares the real map ref and uses a separate selector flag.
-    mapCard(brCards, 1, #BR_MAPS + 1, 'mp_mgl_escape4', '僵尸重生岛', '大逃杀 · 僵尸模式 · ' .. tostring(BR_MAPS[1].count) .. ' 人', true, nil,
+    mapCard(brCards, 1, #BR_MAPS + 1, 'mp_mgl_escape4', '僵尸重生岛', '大逃杀 · 僵尸模式 · 最多 ' .. tostring(BR_MAPS[1].count) .. ' 人', true, nil,
       function() if st.map ~= 'mp_mgl_escape4' then selectMap('mp_mgl_escape4') end st.brZombie = true end, 'zombie')
     -- 多人组固定两行：第一行是 WZM 自带四图；第二行是移植图，状态随安装结果动态更新。
     local mg = rawget(_G, '__labMergeMapPacks')
@@ -869,13 +863,19 @@ local function build(controller, privateTab, closeLayer, homeTab)
       button(gBr, 'squad_' .. i, SQUAD_NAMES[i], -780 + (i - 2) * 300, -348, 284, 82,
         function() st.squad = i commit() syncAll() end, 24)
     end
-    mkLabel(gBr, '总人数', -780, -240, 220, 40, 23, C_DIM, LUI.Alignment.Left)
-    local brPresets = (st.map == 'mp_mgl_verdansk') and { 16, 24, 32 } or { 32, 48, 64 }
+    local pool = rawget(_G, 'ProjectWZMVerdanskPool')
+    local note = pool and '' or (pool == false and '  ·  扩容未生效，请使用 32 人' or '  ·  48 人及以上首次使用需保存并重启')
+    local countTitle = mkLabel(gBr, '总人数', -780, -240, 890, 40, 23, C_DIM, LUI.Alignment.Left)
+    local extra = fullscreen()
+    gBr:addElement(extra)
+    local brPresets = { 32, 48, 64, 96 }
     for i, np in ipairs(brPresets) do
-      button(gBr, 'brc_' .. np, tostring(np) .. ' 人', -780 + (i - 1) * 300, -198, 284, 82, function()
+      button(np > 48 and extra or gBr, 'brc_' .. np, tostring(np) .. ' 人', -780 + (i - 1) * 225, -198, 209, 82, function()
+        if np > 48 and st.map ~= 'mp_mgl_verdansk' then return end
         st.brCount = np commit() syncAll()
       end, 24)
     end
+    local presetMap
 
     -- 多人：玩法 / 难度 / 双方人数
     local gMp = fullscreen() mpBox:addElement(gMp)
@@ -949,20 +949,24 @@ local function build(controller, privateTab, closeLayer, homeTab)
     local brSyncSig
     return function()
       -- 战区内容在「基本」页里：只有「基本 + 战区模式」时才显示并刷新。
-      local onBr = st.game == 'br'
-      setVisible(brPage, onBr)
-      if onBr and type(refreshBr) == 'function' then
-        -- refreshBr 只读这 9 个 lab.br* 字段；同上跳过，避免每次同步都重写整页颜色。
-        local bsig = tostring(lab.brMap) .. '|' .. tostring(lab.brDifficulty) .. '|' .. tostring(lab.brBotsAlly) .. '|' ..
-          tostring(lab.brBotsEnemy) .. '|' .. tostring(lab.brSpawn) .. '|' .. tostring(lab.brPlane) .. '|' ..
+      local br = st.game == 'br'
+      setVisible(brPage, br)
+      if br and type(refreshBr) == 'function' then
+        local bsig = tostring(lab.brMap) .. '|' .. tostring(lab.brDifficulty) .. '|' ..
+          tostring(lab.brSpawn) .. '|' .. tostring(lab.brPlane) .. '|' ..
           tostring(lab.brLootTable) .. '|' .. tostring(lab.brAirdrop) .. '|' .. tostring(lab.brCircle)
         if bsig ~= brSyncSig then brSyncSig = bsig; refreshBr() end
       end
-      local br = (st.game == 'br')
       setVisible(brBox, br)
       setVisible(mpBox, not br)
       setVisible(gMp, not br)
       for i = 2, 4 do notify('squad_' .. i, st.squad == i) end
+      if presetMap ~= st.map then
+        presetMap = st.map
+        local vd = presetMap == 'mp_mgl_verdansk'
+        setVisible(extra, vd)
+        countTitle:setText('总人数' .. (vd and note or ''))
+      end
       for i, np in ipairs(brPresets) do notify('brc_' .. np, st.brCount == np) end
       for i = 1, #MP_MODES do notify('gm_' .. MP_MODES[i].ref, st.mpMode == MP_MODES[i].ref) end
       for i = 0, #BOT_NAMES - 1 do notify('bot_' .. i, st.bots == i) end
@@ -1065,9 +1069,8 @@ local function build(controller, privateTab, closeLayer, homeTab)
       local infoLab = mkLabel(rowBox, '', -756, y + 52, 700, 32, 19, C_DIM, LUI.Alignment.Left)
       local pingLab = mkLabel(rowBox, '', 30, y + 10, 150, 40, 20, C_DIM, LUI.Alignment.Right)
       button(rowBox, 'lan_join_' .. kk, '加入', 30, y + 30, 160, 56, function()
-        local s = lanState()
-        local srv = (s.servers or {})[kk]
-        if srv then sendLan('join', tostring(srv.idx or (kk - 1))) end
+        local choice = joinRows[kk].choice
+        if choice then sendLan('join', choice) end
       end, 22)
       setVisible(rowBox, false)
       joinRows[kk] = { box = rowBox, host = hostLab, info = infoLab, ping = pingLab }
@@ -1130,7 +1133,7 @@ local function build(controller, privateTab, closeLayer, homeTab)
       for k = 1, 4 do
         local srv = servers[k]
         if type(srv) == 'table' then
-          sig = sig .. '|s' .. tostring(srv.hostname or '未知主机') .. ':' .. tostring(srv.map or '') .. ':' ..
+          sig = sig .. '|s' .. tostring(srv.choice) .. ':' .. tostring(srv.hostname or '未知主机') .. ':' .. tostring(srv.map or '') .. ':' ..
             tostring(srv.clients or 0) .. ':' .. tostring(srv.maxclients or 0) .. ':' .. tostring(srv.ping or '--')
         else
           sig = sig .. '|s-'
@@ -1145,6 +1148,7 @@ local function build(controller, privateTab, closeLayer, homeTab)
       for k = 1, 4 do
         local srv = servers[k]
         local r = joinRows[k]
+        r.choice = srv and srv.choice and (tostring(srv.idx) .. '|' .. tostring(srv.choice)) or nil
         if type(srv) == 'table' then
           n = n + 1
           r.host:setText(tostring(srv.hostname or '未知主机'))
@@ -1344,7 +1348,7 @@ local function build(controller, privateTab, closeLayer, homeTab)
       lanRoomMap:setText('地图：' .. tostring(sn))
       lanRoomMode:setText('玩法：' .. tostring(modeTxt))
       if st.game == 'br' then
-        lanRoomBots:setText('战区：总人数 ' .. tostring(tonumber(st.brCount) or 0) .. '  ·  小队 ' .. (SQUAD_NAMES[tonumber(st.squad or lab.squadSize or 0)] or '自动') .. '  ·  难度 ' .. (BOT_NAMES[(tonumber(st.bots) or 0) + 1] or BOT_NAMES[1]))
+        lanRoomBots:setText('战区：总人数 ' .. tostring(tonumber(st.brCount) or 0) .. '  ·  小队 ' .. (SQUAD_NAMES[tonumber(st.squad or lab.squadSize or 0)] or '自动') .. '  ·  难度 ' .. (BOT_NAMES[(tonumber(lab.brDifficulty) or 0) + 1] or BOT_NAMES[1]))
       else
         lanRoomBots:setText('人机：我方 ' .. tostring(ff) .. ' / 敌方 ' .. tostring(ee) .. '  ·  难度 ' .. (BOT_NAMES[(tonumber(st.bots) or 0) + 1] or BOT_NAMES[1]))
       end

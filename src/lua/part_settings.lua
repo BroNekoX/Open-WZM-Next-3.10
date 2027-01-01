@@ -21,19 +21,19 @@
 local STG_TABS = { { 'display', '显示' }, { 'image', '图像' }, { 'detail', '细节' },
                    { 'adv', '高级' }, { 'kbm', '键鼠' }, { 'keys', '键位' },
                    { 'name', '改名' }, { 'about', '关于' } }
--- 键位页：候选键码 / 21 个动作 / 每个动作在 kbm.js 里的默认绑定文本。
+-- 键位页：候选键码 / 22 个动作 / 每个动作在 kbm.js 里的默认绑定文本。
 -- 键码只写数值（gfx 只收数字）：键盘用 Android KeyEvent 公开 keycode，鼠标键用本项目私有码
 -- 900..906（白名单范围 [-1,1000]），None = -1，Default = 1000 恢复该动作默认。与 src/js/kbm.js 的 KEY 表逐项一致，
 -- tests/python/test_settings_kbm.py 会两边对账。所有动作默认键和鼠标 3/4/5、滚轮都必须在候选里，否则改过就回不去。
 local STG_KBM_KEYS = { { 900, 'Mouse1' }, { 901, 'Mouse2' }, { 51, 'W' }, { 29, 'A' },
                        { 47, 'S' }, { 32, 'D' }, { 62, 'Space' }, { 113, 'Ctrl' },
-                       { 59, 'Shift' }, { 34, 'F' }, { 35, 'G' }, { 50, 'V' },
+                       { 59, 'Shift' }, { 34, 'F' }, { 35, 'G' }, { 37, 'I' }, { 50, 'V' },
                        { 61, 'Tab' }, { 19, 'Up' }, { 20, 'Down' }, { 21, 'Left' }, { 22, 'Right' },
                        { 31, 'C' }, { 46, 'R' }, { 33, 'E' }, { 8, '1' }, { 9, '2' }, { 45, 'Q' },
                        { 111, 'Escape' }, { 41, 'M' }, { 48, 'T' }, { 30, 'B' }, { 54, 'Z' }, { 52, 'X' },
                        { 57, 'Alt' }, { 902, 'Mouse3' }, { 903, 'Mouse4' }, { 904, 'Mouse5' },
                        { 905, 'WheelUp' }, { 906, 'WheelDown' }, { -1, 'None' }, { 1000, 'Default' } }
--- 动作顺序 = kbm.js 的 ACT（21 项）。没改过的动作走 kbm.js 的多键默认值；改键时写单个键，
+-- 动作顺序 = kbm.js 的 ACT（22 项）。没改过的动作走 kbm.js 的多键默认值；改键时写单个键，
 -- Default=1000 会删除覆盖并恢复完整默认（见 kbmNext / applySettings）。
 local STG_KBM_ACTIONS = {
   { 'move_forward', '前进', 'W,Up' }, { 'move_back', '后退', 'S,Down' },
@@ -47,8 +47,10 @@ local STG_KBM_ACTIONS = {
   { 'map', '地图', 'Tab,M' }, { 'dpad_up', '十字键上', 'T' },
   { 'dpad_down', '十字键下', 'B' }, { 'dpad_left', '十字键左', 'Z' },
   { 'dpad_right', '十字键右', 'X' }, { 'free_mouse', '释放鼠标', 'Alt' },
+  -- inspect 走原生手柄 D-pad 左（TouchWeaponInspectButton 的 ui_dpad_left 提示；0x0004 已在 kbm.js 核对）。
+  { 'inspect', '检视武器', 'I' },
 }
--- 键位页 21 个动作的数值键码（None=-1）。下面这 21 行只是给 clean_base.gfx_extra() 的正则看的：
+-- 键位页 22 个动作的数值键码（None=-1）。下面这 22 行只是给 clean_base.gfx_extra() 的正则看的：
 -- 桥的 GFX 白名单按 key = '...' 自动补键，gfx 只收这些数值键，labkbm 再把 keycode 反查成键名。
 -- key = 'kbm_move_forward'
 -- key = 'kbm_move_back'
@@ -71,6 +73,7 @@ local STG_KBM_ACTIONS = {
 -- key = 'kbm_dpad_left'
 -- key = 'kbm_dpad_right'
 -- key = 'kbm_free_mouse'
+-- key = 'kbm_inspect'
 -- 自定义界面缩放：5% 一步，50%~150%，默认 100%。值直接写 rendererOptions.uiScale
 -- （0.5~1.5），由 pageScale() 读取；快捷六档和自定义行共用这一个键。
 local STG_SCALE_MIN, STG_SCALE_MAX, STG_SCALE_STEP = 50, 150, 5
@@ -127,6 +130,14 @@ local STG_ROWS = {
     { key = 'upscale_quality', label = '超分质量', def = -1, opts = { { -1, '游戏默认' }, { 0, '极佳性能' }, { 1, '性能' }, { 2, '均衡' }, { 3, '质量' }, { 4, '极致质量' }, { 6, '原生' } } },
     { key = 'aa_mode', label = '抗锯齿', def = -1, opts = { { -1, '游戏默认' }, { 0, '关' }, { 1, 'SMAA 1X' }, { 2, 'SMAA T2X' }, { 3, '电影级 SMAA T2X' } } },
     { key = 'smaa_quality', label = 'SMAA 质量', def = -1, opts = { { -1, '游戏默认' }, { 0, '极低' }, { 1, '低' } } },
+    { key = 'grade_contrast', label = '对比度', def = 1, num = { min = 0, max = 2, step = 0.05, fmt = '%.2f' },
+      note = '实验 · 系统驱动，重启生效' },
+    { key = 'grade_saturation', label = '饱和度', def = 1, num = { min = 0, max = 2, step = 0.05, fmt = '%.2f' },
+      note = '实验 · 系统驱动，重启生效' },
+    { key = 'grade_brightness', label = '亮度', def = 1, num = { min = 0, max = 2, step = 0.05, fmt = '%.2f' },
+      note = '实验 · 系统驱动，重启生效' },
+    { key = 'grade_gamma', label = 'Gamma', def = 1, num = { min = 0.5, max = 2, step = 0.05, fmt = '%.2f' },
+      note = '实验 · 系统驱动，重启生效' },
     { key = 'colorblind', label = '色盲滤镜', def = -1, opts = { { -1, '关' }, { 1, '红色盲' }, { 2, '绿色盲' }, { 3, '蓝色盲' } } },
     -- beta8 的「渲染倍率」：50% 是引擎默认，100% 是原生分辨率。
     -- 写 gfx.renderPct + 排 pendingRenderPct：labApplyRenderPct 要调引擎函数（预设/rebuildSwapchain），
@@ -690,6 +701,7 @@ function M.buildSettingsInto(ov)
     -- 唯一真源：rendererOptions[key]（+ i_<key> 序号，字符串档用）。置 pendingSettings 后，
     -- 泵把整份 gfx 交给 harness：12 项注册表键由 graphics-runtime 消费；game_* / renderPct /
     -- tex / FOV 在下面按各自已对齐的通道即时应用。
+    if row.num then value = setvStepVal(row, value) end
     gfx[row.key] = value
     if row.key == 'uiScale' then gfx.ui_scale_pct = math.floor((tonumber(value) or 1) * 100 + 0.5) end
     if row.alias then gfx[row.alias] = value end
@@ -920,7 +932,7 @@ function M.buildSettingsInto(ov)
     setvText(box, '本页只写设置文件里的 gfx 数值，不在设置页里注入任何原生 hook。', -730, 132, 1680, 34, 21, C_HINT, LUI.Alignment.Left)
   end
 
-  -- 键位页：21 个动作；两列 × 每列 11 行，行高 56px（>=44px 稳定可点）、行距 68。
+  -- 键位页：22 个动作；两列 × 每列 11 行，行高 56px（>=44px 稳定可点）、行距 68。
   -- 点一行在 STG_KBM_KEYS 全部候选（含默认键、鼠标3–5/滚轮、None、Default）间循环；
   -- gfx['kbm_'..action] = 数值键码。选中已占用的键会解除冲突动作，并立即刷新受影响的行。
   do

@@ -1,0 +1,37 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>WZM Recomp Mod</title>
+<style>
+html,body{margin:0;height:100%;background:#101214;color:#f5f5f5;font:16px system-ui,sans-serif}
+main{position:fixed;left:7vw;bottom:10vh;max-width:86vw}strong{font-size:24px}p{color:#c5cbd2}
+button{border:0;border-radius:10px;background:#d1f47a;color:#152208;font:inherit;padding:10px 24px}
+</style></head><body><main><strong>WZM Recomp</strong><p id="status">正在连接启动页…</p>
+<button id="retry" hidden>重新连接</button></main>
+<script>
+(function () {
+  var ready = false, timer, status = document.getElementById('status'), retry = document.getElementById('retry');
+  window.wzmPage = function (page) {
+    if (ready || !page || !page.html) return;
+    ready = true;
+    clearTimeout(timer);
+    document.open(); document.write(page.html); document.close();
+  };
+  function connect() {
+    retry.hidden = true;
+    status.textContent = '正在连接启动页…';
+    var attempts = 0;
+    function ask() {
+      if (ready) return;
+      if (++attempts > 12) {
+        status.textContent = 'Recomp 脚本未响应。请重试，或通过 Nexter 的「强制更新 / 重新安装」恢复 Next。';
+        retry.hidden = false;
+        return;
+      }
+      timer = setTimeout(ask, 1000);
+      if (window.jsBridge) jsBridge.query('wzm', 'page', 'wzmPage');
+    }
+    ask();
+  }
+  retry.onclick = connect;
+  connect();
+})();
+</script></body></html>

@@ -9,7 +9,8 @@
       var L='wzm-kbm';
       /* libgame.so 的虚拟地址（IMG 相对）。全部已登记进 abi/3.10-cn.json，verify_offsets 核首字。 */
        var A={touch:0x48a827c,keydown:0x48a82e0,keyup:0x48a8338,pad:0x2afc904,stat:0x4893c38,look:0x20e2924,type:0x139eb70,prompt:0x1f6e05c,focus:0x48a8058};
-      /* 上游 KBM_ACT（shims_window.c 的同一张表、同一顺序）：[动作名, 默认键, 类型, XInput 位] */
+      /* 上游 KBM_ACT 基础表（shims_window.c 同一顺序）：[动作名, 默认键, 类型, XInput 位]；
+         inspect 按本机 TouchWeaponInspectButton 证据追加在末尾，不改上游已有索引。 */
       var ACT=[
        ['move_forward','W,Up','lyn',0],['move_back','S,Down','lyp',0],['move_left','A,Left','lxn',0],['move_right','D,Right','lxp',0],
        ['fire','Mouse1','rt',0],['aim','Mouse2','lt',0],
@@ -18,7 +19,11 @@
        ['tactical','Q,Mouse4','btn',0x0100],['lethal','G,Mouse5','btn',0x0200],['melee','V,F,Mouse3','btn',0x0080],
        ['menu','Escape','btn',0x0010],['map','Tab,M','btn',0x0020],
        ['dpad_up','T','btn',0x0001],['dpad_down','B','btn',0x0002],['dpad_left','Z','btn',0x0004],['dpad_right','X','btn',0x0008],
-       ['free_mouse','Alt','free',0]];
+       ['free_mouse','Alt','free',0],
+       /* TouchWeaponInspectButton（ingame_base_mp chunk 642 proto9）原生提示是 ui_dpad_left，
+          proto1 touchend 调 TouchVirtualGamepad.SetActionState(Button.Inspect,true)，MPHUD_T10
+          （core 0900 proto5）也按 gamepad_button dpad left 开检视统计；0x0004 是工程已核对的 XInput 左方向位。 */
+       ['inspect','I','btn',0x0004]];
       var ALIAS={lshift:'shift',rshift:'shift',control:'ctrl',lctrl:'ctrl',rctrl:'ctrl',lalt:'alt',ralt:'alt',esc:'escape','return':'enter',del:'delete'};
       function canon(n){ n=String(n==null?'':n).trim().toLowerCase(); return ALIAS[n]||n; }
       /* Android KeyEvent keycode -> 规范键名（AOSP 公开常量，不是游戏偏移） */
@@ -39,7 +44,7 @@
            用本项目私有码 900/901（gfx 白名单 [-1,1000]，与任何 Android keycode 都不冲突）；
            None = -1 = 不绑定。gfx 只收数值，所以页面写 keycode，键名由本表反查。 */
         var KEY=[[900,'Mouse1'],[901,'Mouse2'],[51,'W'],[29,'A'],[47,'S'],[32,'D'],[62,'Space'],
-                 [113,'Ctrl'],[59,'Shift'],[34,'F'],[35,'G'],[50,'V'],[61,'Tab'],
+                 [113,'Ctrl'],[59,'Shift'],[34,'F'],[35,'G'],[37,'I'],[50,'V'],[61,'Tab'],
                  [19,'Up'],[20,'Down'],[21,'Left'],[22,'Right'],[31,'C'],[46,'R'],[33,'E'],[8,'1'],[9,'2'],
                  [45,'Q'],[111,'Escape'],[41,'M'],[48,'T'],[30,'B'],[54,'Z'],[52,'X'],[57,'Alt'],
                  [902,'Mouse3'],[903,'Mouse4'],[904,'Mouse5'],[905,'WheelUp'],[906,'WheelDown'],[-1,'None'],[1000,'Default']];
@@ -158,8 +163,13 @@
        var k=0.022*4.5*sens*(o.aiming?ads:1);
        return [Number(dy||0)*k*ky*(o.invert?-1:1), -Number(dx||0)*k];
       }
+      /* 高回报率鼠标会把多份报告合进一个 MotionEvent；只在相对轴/指针捕获时累加历史，
+         绝对坐标回退不叠加，避免重复位移（上游 202701010023 [mousehist]，上限 256）。 */
+      function historyApplies(act,relSrc,rx,ry){return (act===7||act===2)&&(!!relSrc||!!rx||!!ry);}
+      var freeIndex=ACT.findIndex(function(a){ return a[2]==='free'; });
       function hasFree(bs){
-       for(var i=0;i<ACT.length;i++)if(ACT[i][2]==='free')return (bs[i]||[]).some(function(n){ return S.held.has(n); });
+       var names=bs[freeIndex];
+       for(var i=0;i<names.length;i++)if(S.held.has(names[i]))return true;
        return false;
       }
       /* 按下至少算 60 ms（30 fps 下两帧）：比游戏下一次手柄轮询还短的敲击会丢（上游 Retroid 实测）。 */
@@ -223,18 +233,30 @@
        S.menuOpen=open; clearHeld(); push();
        return S.menuOpen;
       }
-      function syncCursor(wantHide){
-       if(!S.mem)return;
-       var hidden=!!(KBCAP.on||KBCAP.ptr===0);
-       if(wantHide===hidden)return;
+      function syncCursor(wantHide,now){
+       if(!target.thiz)return;
+       if(wantHide){
+        if(now<KBCAP.checkAt||!kbCapOn())return;
+       }else{
+        KBCAP.miss=0; KBCAP.checkAt=0;
+        if(!KBCAP.view)return;
+       }
        var env=envNow();
        if(env)kbPointer(env,wantHide);
       }
       /* ---------------- 与 C 侧的共享状态 ---------------- */
       function push(){
        if(!S.mem)return;
-       var now=Date.now(), bs=binds(), cfg=S.cfg;
-       if(S.txtGen!==S.bindsGen)texts();
+       var now=Date.now(), bs=binds(), m=S.mem;
+       /* 灵敏度和键位提示共用配置代次；移动事件只更新实时输入。 */
+       if(S.txtGen!==S.bindsGen){
+        m.add(KMO.kdeg).writeFloat(0.022*4.5*num('mouse_sensitivity',1));
+        m.add(KMO.ky).writeFloat(num('mouse_sensitivity_y',1));
+        m.add(KMO.ads).writeFloat(num('mouse_ads_scale',0.6));
+        m.add(KMO.inv).writeS32(num('invert_y',0)!==0?1:0);
+        m.add(KMO.look).writeS32(1);
+        texts();
+       }
        var on=num('keyboard_mouse',0)!==0, free=hasFree(bs);
        var screen=cursorWanted(on,!!globalThis.labInMatch,S.focused,S.menuOpen,free);
        var active=screen&&S.used;
@@ -246,16 +268,10 @@
         if(aim&&!S.aimWas)S.aimOn=!S.aimOn;
         S.aimWas=aim; st.lt=S.aimOn?1:0;
        }else S.aimOn=false;
-       var m=S.mem;
        m.add(KMO.buttons).writeS32(st.buttons);
        m.add(KMO.lx).writeFloat(st.lx); m.add(KMO.ly).writeFloat(st.ly);
        m.add(KMO.lt).writeFloat(st.lt); m.add(KMO.rt).writeFloat(st.rt);
        m.add(KMO.aiming).writeS32(st.lt>0?1:0);
-       m.add(KMO.kdeg).writeFloat(0.022*4.5*num('mouse_sensitivity',1));
-       m.add(KMO.ky).writeFloat(num('mouse_sensitivity_y',1));
-       m.add(KMO.ads).writeFloat(num('mouse_ads_scale',0.6));
-       m.add(KMO.inv).writeS32(num('invert_y',0)!==0?1:0);
-       m.add(KMO.look).writeS32(1);
        m.add(KMO.seen).writeS32(S.used?1:0);
        /* 键位提示：默认关（kbm_prompts=0）。0x1f6e05c 的返回值替换还没在本机验证过；打开后 C 侧
           只在该函数返回时换字符串，失败模式局限在提示文字。 */
@@ -263,7 +279,7 @@
        m.add(KMO.on).writeS32(active?1:0);
        /* Release/write the controller fields before JNI work: on focus loss the zero state
           must be visible to the next poll even if a window call fails. */
-       syncCursor(screen);
+       syncCursor(screen,now);
        if(active!==S.lastActive){
         S.lastActive=active;
         if(S.n++<20)log(L,{msg:active?'keyboard+mouse playing (controller merge, 1:1 look)':'keyboard+mouse idle'});
@@ -284,7 +300,6 @@
           GetObjectClass:g(31,P,[P,P]),GetMethodID:g(33,P,[P,P,P,P]),CallObjectMethodA:g(36,P,[P,P,P,P]),
           CallBooleanMethodA:g(39,'uint8',[P,P,P,P]),CallIntMethodA:g(51,'int',[P,P,P,P]),
           CallFloatMethodA:g(57,'float',[P,P,P,P]),CallVoidMethodA:g(63,'void',[P,P,P,P]),
-          GetStaticMethodID:g(113,P,[P,P,P,P]),CallStaticObjectMethodA:g(116,P,[P,P,P,P]),
           NewStringUTF:g(167,P,[P,P]),ExceptionCheck:g(228,'uint8',[P]),NewDirectByteBuffer:g(229,P,[P,P,'int64']),
           RegisterNatives:g(215,'int',[P,P,P,'int'])};
        JC.set(key,f); return f;
@@ -310,11 +325,15 @@
        if(target.thiz&&target.handle&&h&&
           (target.handle.equals?target.handle.equals(h):target.handle.toString()===h.toString()))return;
        var f=JI(env);
-       if(target.thiz){try{f.DeleteGlobalRef(env,target.thiz);}catch(e){}}
+       if(target.thiz){
+        kbPointer(env,false);
+        f.DeleteGlobalRef(env,target.thiz);
+        KBCAP.miss=0; KBCAP.checkAt=0; S.abs=null;
+       }
        target.thiz=f.NewGlobalRef(env,thiz); target.handle=h;
       }
       var JA=null,JVM=null,JGVM=null;
-      /* 任何线程的 JNIEnv（没有就 attach 成 daemon）；只用于 stop / 超时释放捕获。 */
+      /* 任何线程的 JNIEnv（没有就 attach 成 daemon）；只在捕获状态切换或到期核对时调用。 */
       function envNow(){
        try{
         if(!JGVM){
@@ -333,8 +352,8 @@
         return at(JVM,out,ptr(0))===0?out.readPointer():null;
        }catch(e){return null;}
       }
-      var KBCAP={dex:null,dexLen:0,cls:null,loader:null,obj:null,cb:null,nm:null,on:false,at:0,fail:0,err:'',
-        logN:0,off:false,view:null,n:0,ok:false,miss:0,ptr:-1};
+      var KBCAP={dex:null,dexLen:0,cls:null,loader:null,obj:null,cb:null,nm:null,on:false,checkAt:0,fail:0,err:'',
+        logN:0,view:null,miss:0};
       /* 772 字节 dex：public final class wzm.KbmCapture implements View.OnCapturedPointerListener,
          native boolean onCapturedPointer(View, MotionEvent)；与上游 build 202612150935 同一份。 */
       var KBCAP_DEX='ZGV4CjAzOAAGhFR2pauCLHVFpl8WwwT3aj1FuA9OedoEAwAAcAAAAHhWNBIAAAAAAAAAAHACAAAMAAAAcAAAAAcAAACgAAAAAgAAALwAAAAAAAAAAAAAAAMAAADUAAAAAQAAAOwAAAD4AQAADAEAADgBAABAAQAAUQEAAG0BAACcAQAAsQEAAMUBAADXAQAA2gEAAN0BAADiAQAA9QEAAAIAAAADAAAABAAAAAUAAAAGAAAABwAAAAgAAAAHAAAABQAAAAAAAAAJAAAABgAAADABAAADAAAAAAAAAAQAAAAAAAAABAABAAoAAAAEAAAAEQAAAAMAAAAoAQAAAQAAAAAAAABfAgAAAAAAAAEAAQABAAAAJAEAAAQAAABwEAAAAAAOAAQADgABAAAAAQAAAAIAAAACAAAABjxpbml0PgAPS2JtQ2FwdHVyZS5qYXZhABpMYW5kcm9pZC92aWV3L01vdGlvbkV2ZW50OwAtTGFuZHJvaWQvdmlldy9WaWV3JE9uQ2FwdHVyZWRQb2ludGVyTGlzdGVuZXI7ABNMYW5kcm9pZC92aWV3L1ZpZXc7ABJMamF2YS9sYW5nL09iamVjdDsAEEx3em0vS2JtQ2FwdHVyZTsAAVYAAVoAA1pMTAARb25DYXB0dXJlZFBvaW50ZXIAaH5+RDh7ImJhY2tlbmQiOiJkZXgiLCJjb21waWxhdGlvbi1tb2RlIjoicmVsZWFzZSIsImhhcy1jaGVja3N1bXMiOmZhbHNlLCJtaW4tYXBpIjoyNiwidmVyc2lvbiI6IjguNS4zNSJ9AAAAAQEBgYAEjAICgQIAAAAADAAAAAAAAAABAAAAAAAAAAEAAAAMAAAAcAAAAAIAAAAHAAAAoAAAAAMAAAACAAAAvAAAAAUAAAADAAAA1AAAAAYAAAABAAAA7AAAAAEgAAABAAAADAEAAAMgAAABAAAAJAEAAAEQAAACAAAAKAEAAAIgAAAMAAAAOAEAAAAgAAABAAAAXwIAAAAQAAABAAAAcAIAAA==';
@@ -342,7 +361,7 @@
       function argb(){ if(!KBARG)KBARG=Memory.alloc(16); return KBARG; }
       var KBARG=null,capErrN=0;
       function capErr(e){ if(capErrN++<5)log(L,{pointerCapture:String((e&&e.message)||e).slice(0,120)}); }
-      function kbCapOn(){ return !KBCAP.off; }
+      function kbCapOn(){ return KBCAP.miss<3&&KBCAP.fail<3; }
       function kbB64(str){
        var A='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',t={},i;
        for(i=0;i<64;i++)t[A[i]]=i;
@@ -400,30 +419,37 @@
         var f=JI(env), v=KBCAP.view;
         var r=f.CallBooleanMethodA(env,v,mid(env,v,winM,'hasPointerCapture','()Z'),np());
         if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return false; }
-        return r!==0;
+        if(!r)return false;
+        /* 捕获属于整个窗口，事件只投递到当前焦点 View。HUD 换焦点后旧监听器不能继续收位移。 */
+        var focused=f.CallBooleanMethodA(env,v,mid(env,v,winM,'isFocused','()Z'),np());
+        if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return false; }
+        return focused!==0;
        }catch(e){ capErr(e); return false; }
       }
-      function kbCapSet(env,want,again){
+      function kbCapRelease(env){
+       KBCAP.on=false; KBCAP.checkAt=0; S.abs=null;
+       if(!KBCAP.view)return;
+       var f=JI(env),v=KBCAP.view;
+       KBCAP.view=null;
+       try{
+        f.CallVoidMethodA(env,v,mid(env,v,winM,'releasePointerCapture','()V'),np());
+        if(f.ExceptionCheck(env))f.ExceptionClear(env);
+       }finally{ f.DeleteGlobalRef(env,v); }
+      }
+      function kbCapSet(env,want){
+       if(!want){ kbCapRelease(env); return; }
        var now=Date.now();
-       if(want===KBCAP.on){
-        if(!want||now-KBCAP.at<=1000)return;
-        if(kbCapAlive(env)){ KBCAP.at=now; return; }   /* 捕获真的还在；不要每秒重复 request */
+       /* View owns the asynchronous request. Silence is not evidence of capture loss. */
+       if(KBCAP.view){
+        if(kbCapAlive(env)){
+         KBCAP.on=true; KBCAP.miss=0; KBCAP.checkAt=now+1000; return;
+        }
+        if(!KBCAP.on)KBCAP.miss++;
+        kbCapRelease(env);
        }
-       if(want&&(!kbCapOn()||!kbCapSetup(env)))return;
-       if(!want){
-        /* Release the view that actually owns capture. Recomputing findFocus() here used to lose
-           the old view after focus moved; capture then stayed held and Android kept the cursor hidden. */
-        if(!KBCAP.view){ KBCAP.on=false; return; }
-        try{
-         var rf=JI(env);
-         rf.CallVoidMethodA(env,KBCAP.view,mid(env,KBCAP.view,winM,'releasePointerCapture','()V'),np());
-         if(rf.ExceptionCheck(env)){ rf.ExceptionClear(env); return; }
-         rf.DeleteGlobalRef(env,KBCAP.view); KBCAP.view=null; KBCAP.on=false; KBCAP.at=now;
-         if(KBCAP.logN++<20)log(L,{msg:'pointer released'});
-        }catch(e){ capErr(e); }
-        return;
-       }
-       if(!target.thiz)return;
+       if(!kbCapOn())return;
+       KBCAP.checkAt=now+2500;
+       if(!kbCapSetup(env))return;
        var f=JI(env);
        f.PushLocalFrame(env,16);
        try{
@@ -433,7 +459,7 @@
         if(f.ExceptionCheck(env)||d.isNull()){ f.ExceptionClear(env); return; }
         var v=f.CallObjectMethodA(env,d,mid(env,d,winM,'findFocus','()Landroid/view/View;'),np());
         if(f.ExceptionCheck(env)){ f.ExceptionClear(env); v=np(); }
-        if(want&&v.isNull()){
+        if(v.isNull()){
          var z=Memory.alloc(8); z.writeU8(1);
          f.CallVoidMethodA(env,d,mid(env,d,winM,'setFocusable','(Z)V'),z); if(f.ExceptionCheck(env))f.ExceptionClear(env);
          f.CallVoidMethodA(env,d,mid(env,d,winM,'setFocusableInTouchMode','(Z)V'),z); if(f.ExceptionCheck(env))f.ExceptionClear(env);
@@ -442,73 +468,28 @@
          if(f.ExceptionCheck(env)){ f.ExceptionClear(env); v=np(); }
         }
         var views=v.isNull()?[d]:[v,d];
-        if(want){
-         argb().writePointer(KBCAP.obj);
-         for(var i=0;i<views.length;i++){
-          f.CallVoidMethodA(env,views[i],mid(env,views[i],winM,'setOnCapturedPointerListener','(Landroid/view/View$OnCapturedPointerListener;)V'),argb());
-          if(f.ExceptionCheck(env))f.ExceptionClear(env);
-         }
-         f.CallVoidMethodA(env,views[0],mid(env,views[0],winM,'requestPointerCapture','()V'),np());
+        argb().writePointer(KBCAP.obj);
+        for(var i=0;i<views.length;i++){
+         f.CallVoidMethodA(env,views[i],mid(env,views[i],winM,'setOnCapturedPointerListener','(Landroid/view/View$OnCapturedPointerListener;)V'),argb());
+         if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return; }
         }
-        if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return; }
-        if(want)KBCAP.ok=false;   /* 每次新请求都要重新挂 2.5 s 安全阀，首次成功不能让它永久失效 */
-        var again2=want&&KBCAP.on;
-        KBCAP.on=want; KBCAP.at=now;
-        if(KBCAP.view){ f.DeleteGlobalRef(env,KBCAP.view); KBCAP.view=null; }
-        if(want){
-         KBCAP.view=f.NewGlobalRef(env,views[0]);
-         var n0=KBCAP.n,t0=now;
-         if(!KBCAP.ok)setTimeout(function(){ try{ if(KBCAP.on&&KBCAP.at===t0&&KBCAP.n===n0&&!KBCAP.ok)kbCapGiveUp(); }catch(e){capErr(e);} },2500);
-        }
-        if(KBCAP.logN++<20)log(L,{msg:want?(again2?'pointer capture asked again':'pointer captured (match)'):'pointer released'});
+        var owner=f.NewGlobalRef(env,views[0]);
+        if(f.ExceptionCheck(env)||owner.isNull()){ f.ExceptionClear(env); return; }
+        KBCAP.view=owner; S.abs=null;
+        f.CallVoidMethodA(env,owner,mid(env,owner,winM,'requestPointerCapture','()V'),np());
+        if(f.ExceptionCheck(env)){ f.ExceptionClear(env); kbCapRelease(env); KBCAP.miss++; KBCAP.checkAt=now+2500; return; }
+        if(KBCAP.logN++<20)log(L,{msg:'pointer capture requested'});
        }finally{ f.PopLocalFrame(env,np()); }
       }
-      function kbCapGiveUp(){
-       var last=++KBCAP.miss>=3;
-       if(last)KBCAP.off=true;
-       var env=envNow();
-       if(env&&KBCAP.view){
-        var f=JI(env);
-        f.CallVoidMethodA(env,KBCAP.view,mid(env,KBCAP.view,winM,'releasePointerCapture','()V'),np());
-        if(f.ExceptionCheck(env))f.ExceptionClear(env);
-       }
-       KBCAP.on=false;
-       if(KBCAP.logN++<20)log(L,{msg:last?'pointer capture: no movement in 2.5 s, off for this session':'pointer capture: no movement in 2.5 s'});
-      }
       function kbCaptured(env,ev){
-       if(!S.mem)return false;
-       KBCAP.n++;
-       if(!KBCAP.ok){ KBCAP.ok=true; KBCAP.miss=0; if(KBCAP.logN++<20)log(L,{msg:'pointer capture: movement arrives'}); }
-       push();
-       if(!S.active){ kbPointer(env,false); return true; }
+       if(!S.mem||!KBCAP.view||!acceptsInput())return false;
+       if(!KBCAP.on){ KBCAP.on=true; KBCAP.miss=0; KBCAP.checkAt=Date.now()+1000; }
        return onMotion(env,ev,true);
       }
-      /* hide=true 进对局时请求捕获/隐藏光标；捕获生效时箭头常驻（Android 自己藏），
-         退出捕获后恢复正常箭头。PointerIcon TYPE_NULL=0 / TYPE_ARROW=1000。 */
-      function kbPointer(env,hide,again){
+      /* 只让系统在真正捕获时隐藏光标。单独换透明图标仍会撞屏幕边界。 */
+      function kbPointer(env,hide){
        if(!target.thiz)return;
-       try{ kbCapSet(env,!!hide&&kbCapOn(),again); }catch(e){ capErr(e); }
-       var want=(hide&&!KBCAP.on)?0:1000;
-       if(KBCAP.ptr===want)return;
-       var f=JI(env);
-       f.PushLocalFrame(env,16);
-       try{
-        var w=f.CallObjectMethodA(env,target.thiz,mid(env,target.thiz,winM,'getWindow','()Landroid/view/Window;'),np());
-        if(f.ExceptionCheck(env)||w.isNull()){ f.ExceptionClear(env); return; }
-        var v=f.CallObjectMethodA(env,w,mid(env,w,winM,'getDecorView','()Landroid/view/View;'),np());
-        if(f.ExceptionCheck(env)||v.isNull()){ f.ExceptionClear(env); return; }
-        var pc=f.FindClass(env,cs('android/view/PointerIcon'));
-        if(f.ExceptionCheck(env)||pc.isNull()){ f.ExceptionClear(env); return; }
-        var gs=f.GetStaticMethodID(env,pc,cs('getSystemIcon'),cs('(Landroid/content/Context;I)Landroid/view/PointerIcon;'));
-        if(f.ExceptionCheck(env)||gs.isNull()){ f.ExceptionClear(env); return; }
-        argb().writePointer(target.thiz); argb().add(8).writeS64(want);
-        var icon=f.CallStaticObjectMethodA(env,pc,gs,argb());
-        if(f.ExceptionCheck(env)||icon.isNull()){ f.ExceptionClear(env); return; }
-        argb().writePointer(icon);
-        f.CallVoidMethodA(env,v,mid(env,v,winM,'setPointerIcon','(Landroid/view/PointerIcon;)V'),argb());
-        if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return; }
-        KBCAP.ptr=want;
-       }catch(e){ capErr(e); }finally{ f.PopLocalFrame(env,np()); }
+       try{ kbCapSet(env,hide); }catch(e){ capErr(e); }
       }
       var A8=null;
       function a8(){ if(!A8)A8=Memory.alloc(16); return A8; }
@@ -556,10 +537,13 @@
        var act=f.CallIntMethodA(env,ev,mid(env,ev,MID.motion,'getActionMasked','()I'),np());
        var bstate=f.CallIntMethodA(env,ev,mid(env,ev,MID.motion,'getButtonState','()I'),np());
        var ax=mid(env,ev,MID.motion,'getAxisValue','(I)F'), ar=a8();
-       function axis(i){ ar.writeS32(i); return f.CallFloatMethodA(env,ev,ax,ar); }
+       function axis(i){ ar.writeS64(i); return f.CallFloatMethodA(env,ev,ax,ar); }
        var rx=axis(27), ry=axis(28), vs=(act===8)?axis(9):0;   /* AXIS_RELATIVE_X/Y, AXIS_VSCROLL */
        if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return false; }
-       if(act===3){ clearHeld(); push(); kbPointer(env,false); return false; }   /* ACTION_CANCEL：系统收回触摸/捕获，旧 held 已不可信 */
+       /* 普通输入转入捕获时也会结束旧手势；取消手势不等于要释放刚申请的捕获。 */
+       if(act===3){ clearHeld(); push(); return false; }
+       /* 没插鼠标就进局时，初始申请可能全部落空。下一次真实移动唤醒捕获，不靠后台轮询重试。 */
+       if(!rel&&!KBCAP.view&&KBCAP.miss>=3&&(act===2||act===7||act===0||act===11))KBCAP.miss=0;
        /* 鼠标位移：优先相对轴；老 Android / 注入事件没有相对轴时退回绝对坐标求差（上游 kbMotion），
           SOURCE_MOUSE_RELATIVE 的 x/y 本身就是位移。 */
        var dx=rx, dy=ry, relSrc=!!rel||(src&0x20004)===0x20004;
@@ -570,21 +554,34 @@
         if(relSrc){ dx=mx; dy=my; S.abs=null; }
         else { if(S.abs){ dx=mx-S.abs[0]; dy=my-S.abs[1]; } S.abs=[mx,my]; }
        }else S.abs=null;
+       if(historyApplies(act,relSrc,rx,ry)&&acceptsInput()){
+        var count=f.CallIntMethodA(env,ev,mid(env,ev,MID.motion,'getHistorySize','()I'),np());
+        if(count>0){
+         var hist=mid(env,ev,MID.motion,'getHistoricalAxisValue','(II)F'), pos=ar.add(8);
+         for(var i=0;i<count&&i<256;i++){
+          pos.writeS32(i);
+          ar.writeS32(27); var hx=f.CallFloatMethodA(env,ev,hist,ar);
+          ar.writeS32(28); var hy=f.CallFloatMethodA(env,ev,hist,ar);
+          if(relSrc&&!hx&&!hy){
+           ar.writeS32(0); hx=f.CallFloatMethodA(env,ev,hist,ar);
+           ar.writeS32(1); hy=f.CallFloatMethodA(env,ev,hist,ar);
+          }
+          dx+=hx; dy+=hy;
+         }
+        }
+        if(f.ExceptionCheck(env)){ f.ExceptionClear(env); return false; }
+       }
        var owned=mouseButtons(bstate);
        var now=Date.now();
        if(act===8&&vs){ if(vs>0)S.wheelUp=now+120; else S.wheelDn=now+120; }
        if(!S.used&&acceptsInput()&&(owned||dx||dy))S.used=true;
        push();
-       if(!S.active){
-        kbPointer(env,false);
-        return false;
-       }
+       if(!S.active)return false;
        if(dx||dy){
         S.msx+=dx; S.msy+=dy;
         S.mem.add(KMO.msx).writeDouble(S.msx);
         S.mem.add(KMO.msy).writeDouble(S.msy);
        }
-       kbPointer(env,true,!relSrc);
        return true;
       }
       /* ---------------- 生命周期 ---------------- */
@@ -622,7 +619,7 @@
        if(S.mem)return {ok:true,why:'already'};
        resetInput();
        S.focused=true;   /* enabling from the in-game settings menu: assume focused until ga_onWindowFocusChangedNative says otherwise */
-       KBCAP.off=false; KBCAP.miss=0; KBCAP.fail=0;
+       KBCAP.checkAt=0; KBCAP.miss=0; KBCAP.fail=0;
        if(typeof Process==='undefined'||typeof Memory==='undefined'||typeof Interceptor==='undefined')return fail('no-frida');
        var mod=Process.findModuleByName('libgame.so');
        if(!mod)return fail('no-libgame');
@@ -657,14 +654,14 @@
        }
        S.mem=mem; S.cm=cm; S.hooks=hooks; S.why='ready'; S.state='ready';
        S.timer=setInterval(function(){ if(S.errs<50){ try{ push(); }catch(e){ S.errs++; log(L,{push:String(e).slice(0,120)}); } } },100);
-       S.bindsGen=-1; S.txtGen=-1; texts();
+       S.txtGen=-1;
        push();
        log(L,{msg:'keyboard+mouse armed',img:img.toString(),hooks:hooks.length});
        return {ok:true,why:'ready'};
       }
       function stop(){
        if(!S.mem&&!S.hooks.length&&S.state==='off')return {ok:true,why:'off'};
-       if(target.thiz&&KBCAP&&(KBCAP.on||KBCAP.ptr===0)){
+       if(target.thiz&&KBCAP.view){
         try{ var env=envNow(); if(env)kbPointer(env,false); }catch(e){ capErr(e); }
        }
        if(S.timer){ clearInterval(S.timer); S.timer=0; }
@@ -688,7 +685,7 @@
       function status(){
         var m=S.mem;
         return {state:S.state,why:S.why,armed:!!S.mem,hooks:S.hooks.length,active:S.active,used:S.used,focused:S.focused,
-                capture:!!KBCAP.on,pointerType:KBCAP.ptr,
+                capture:KBCAP.on,capturePending:!!KBCAP.view&&!KBCAP.on,pointerType:KBCAP.on?0:1000,
                 held:Array.from(S.held),blocked:Object.keys(S.blocked),cfg:S.cfg,binds:binds(),errs:S.errs,
                 nMerge:m?m.add(KMO.n_merge).readS32():0,nStat:m?m.add(KMO.n_stat).readS32():0,
                 nType:m?m.add(KMO.n_type).readS32():0,gameType:m?m.add(KMO.last_type).readS32():0};
@@ -697,6 +694,6 @@
                 ACT:ACT,canon:canon,show:show,prompt:prompt,KC:KC,KEY:KEY,keyName:keyName,keyCode:keyCode,
                 parseBinds:parseBinds,binds:binds,acceptsInput:acceptsInput,keyInput:keyInput,mouseButtons:mouseButtons,
                  texts:texts,
-                padState:padState,look:look,press:press,push:push,A:A,KMO:KMO,clearHeld:clearHeld,cursorWanted:cursorWanted};
+                padState:padState,look:look,historyApplies:historyApplies,press:press,push:push,A:A,KMO:KMO,clearHeld:clearHeld,cursorWanted:cursorWanted};
      })();
     }

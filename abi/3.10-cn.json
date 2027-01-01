@@ -12,6 +12,47 @@
     "runtime": "设备现场验证",
     "hypothesis": "推断，未验证"
   },
+  "vulkan_dispatch": {
+    "evidence": "static",
+    "source": "Android NDK 29.0.14206865 vulkan/vulkan_core.h PFN_vkCmd*, arm64-v8a calling convention",
+    "return": "void",
+    "parameters": {
+      "vkCmdDraw": "ptr u32 u32 u32 u32",
+      "vkCmdDrawIndexed": "ptr u32 u32 u32 i32 u32",
+      "vkCmdBindDescriptorSets": "ptr u32 u64 u32 u32 ptr u32 ptr",
+      "vkCmdBindVertexBuffers": "ptr u32 u32 ptr ptr",
+      "vkCmdBindIndexBuffer": "ptr u64 u64 u32",
+      "vkCmdSetViewport": "ptr u32 u32 ptr",
+      "vkCmdSetScissor": "ptr u32 u32 ptr",
+      "vkCmdPipelineBarrier": "ptr u32 u32 u32 u32 ptr u32 ptr u32 ptr",
+      "vkCmdBeginRenderPass": "ptr ptr u32",
+      "vkCmdEndRenderPass": "ptr"
+    }
+  },
+  "render_probe": {
+    "evidence": "static",
+    "source": "reverse/engine/data/deep2/vk_slot_xref.csv (write), libgame.so 0x2e11c1c / 0x2e112d0, NDK arm64 vulkan_core.h",
+    "renderer_physical_device": "0x240",
+    "slots": {
+      "vkCmdBeginRenderPass": "0xdd61048",
+      "vkCmdBindDescriptorSets": "0xdd61050",
+      "vkCmdBindPipeline": "0xdd61060",
+      "vkCmdDraw": "0xdd610c8",
+      "vkCmdDrawIndexed": "0xdd610d0",
+      "vkCmdDrawIndexedIndirect": "0xdd610d8",
+      "vkCmdDrawIndirect": "0xdd610e0",
+      "vkCmdEndRenderPass": "0xdd610f0",
+      "vkCmdNextSubpass": "0xdd61108",
+      "vkCmdResetQueryPool": "0xdd61128",
+      "vkCmdWriteTimestamp": "0xdd61198",
+      "vkCreateQueryPool": "0xdd61218",
+      "vkGetPhysicalDeviceProperties": "0xdd61000",
+      "vkGetPhysicalDeviceQueueFamilyProperties": "0xdd61378",
+      "vkGetQueryPoolResults": "0xdd61390",
+      "vkQueuePresentKHR": "0xdd61460",
+      "vkQueueSubmit": "0xdd613c0"
+    }
+  },
   "symbols": [
     {
       "name": "lua_gettop",
@@ -29,7 +70,9 @@
       "name": "lua_getfield",
       "offset": "0x47dd3f4",
       "kind": "func",
-      "proto": "void lua_State*, int, const char*"
+      "proto": "void lua_State*, int, const char*",
+      "sig": "0xd10103ff",
+      "note": "static 0x47dd564..570 更新 lua_State+0x28 的 top，TValue 为 8 字节。函数标签见 0x47dce04 和 reverse/engine/src/lua/lua_state.h。"
     },
     {
       "name": "lua_pushstring",
@@ -45,10 +88,11 @@
     },
     {
       "name": "lua_pcall",
+      "sig": "0xa9be7bfd",
       "offset": "0x47ded18",
       "kind": "func",
       "proto": "int lua_State*, int, int, int",
-      "note": "泵门控点：CModule replaceFast"
+      "note": "帧末桥直接调用，禁止在此处拦截或重入。"
     },
     {
       "name": "ui_vm_slot",
@@ -94,6 +138,29 @@
       "sig": "0xd104c3ff",
       "proto": "int alias_block*, u64 x1",
       "note": "alias 参数块 -> voice 的唯一收口；正本在 reverse/findings/research/snd-deep.md §6。运行时替换为 CModule 函数可只跳过命中/击杀候选（2026-12-15 真机验证）"
+    },
+    {
+      "name": "hitmarker_decision",
+      "offset": "0x41b88f4",
+      "kind": "func",
+      "sig": "0xd10283ff",
+      "proto": "hit mark predicate: w1 attackerCN, w2 victimCN, x3, w4, w5",
+      "note": "2026-12-20 晚已停用（实测无命中音，仅保留 static 资料）；客户端命中标记唯一判定函数；要求 w1==本地 clientNum、victim 位图+[clientState+0x48] 白名单，之后调 0x1ca96e0 add_bullet_hit_marker（static 2026-12-20，snd-lowlevel report §3）"
+    },
+    {
+      "name": "hitmarker_notify_call",
+      "offset": "0x41b8af8",
+      "kind": "code",
+      "sig": "0x976bc2fa",
+      "note": "hitmarker_decision 内唯一 bl 0x1ca96e0 的站点（2026-12-20 晚已停用：用户实测此链无命中音，仅保留 static 资料）。注意 0x41b8ad4 用 x23 存格式化串地址，此处 x23 不是 attacker。"
+    },
+    {
+      "name": "hitmarker_notify",
+      "offset": "0x1ca96e0",
+      "kind": "func",
+      "sig": "0xd10183ff",
+      "proto": "notify add_bullet_hit_marker",
+      "note": "硬编码 notify 名 add_bullet_hit_marker(0x50765a)；全 .text 唯一调用点是 0x41b8af8（static 2026-12-20；该触发 2026-12-20 晚已停用）"
     },
     {
       "name": "obit_notify_2",
@@ -179,7 +246,16 @@
       "name": "asset_load",
       "offset": "0xf28f20",
       "kind": "func",
-      "note": "loot 表别名改写点"
+      "sig": "0xa9be7bfd",
+      "proto": "bool (const char *name, void **out); asset type 0x49",
+      "note": "static：本机首字 a9be7bfd，入口 x0=名称、x1=输出槽；otherwzm 202612280205 [botrarity] 用同址按名称取 operators.csv / operatorskins.csv。运行时表语义仍待设备核对"
+    },
+    {
+      "name": "asset_load_store_result",
+      "offset": "0xf28f40",
+      "kind": "code",
+      "sig": "0xf9000260",
+      "note": "static：asset_load + 0x20 的 str x0,[x19]。基线监听器使用函数入口，运行时在此检查函数体指令。"
     },
     {
       "name": "br_deploy_view",
@@ -189,7 +265,9 @@
     {
       "name": "br_aircraft",
       "offset": "0x4070b64",
-      "kind": "func"
+      "kind": "func",
+      "sig": "0xfc190fe8",
+      "note": "static：本机首字 fc190fe8；mp_bots.c 的 C listener 保留 fixed_bots 的既有策略：id 为 args[0] 指向的 s16、1..63，清零 args[1] 的 u64@0 与 s8@0xf4、s8@0xf5。字段语义沿用既有实现，不表示本次新增逆向结论"
     },
     {
       "name": "br_teleport",
@@ -262,7 +340,7 @@
       "kind": "func",
       "proto": "void* (void* unused, uint64 hash, const char* def)",
       "sig": "0xa9bc7bfd",
-      "note": "脚本字符串 dvar get-or-register：x0 未使用，x1=hash，x2=默认 C 串，返回引擎池节点。未注册时按 type=0x0a、flags=0x00080100 调 0x143de28（0x144064c-0x1440668）。static：docs/BR-INFIL-PORT.md §2"
+      "note": "脚本字符串 dvar get-or-register：x0 未使用，x1=hash，x2=默认 C 串，返回引擎池节点。未注册时按 type=0x0a、flags=0x00080100 调 0x143de28（0x144064c-0x1440668）。static：docs/BR-INFIL-PORT.md §2；fixed_bots.js 用同址注册 otherwzm [botrarity] 的 98c5cadf936aeb15=mgl"
     },
     {
       "name": "dvar_script_string_set",
@@ -279,6 +357,14 @@
       "proto": "void* (uint64 hash, int value, int min, int max, int flags)",
       "sig": "0x2a0103e8",
       "note": "int dvar 注册/更新包装：x0=hash、w1=value、w2=min、w3=max、w4=flags；type=5，返回节点。脚本 int 路径 0x4787a24 用 flags=0x80100、min=0x80000000、max=0x7fffffff；x5 被覆盖，x6 进 +0x20（该路径未用）。static：docs/BR-INFIL-PORT.md §2"
+    },
+    {
+      "name": "dvar_value_apply",
+      "offset": "0x143b1a8",
+      "kind": "func",
+      "proto": "listener only (x0=node, x1=value, x2=value high, w3=flags)",
+      "sig": "0xa9ba7bfd",
+      "note": "static 0x143e7e4..0x143e7f4 传整数值、节点及标志。0x143b1c4..0x143b1dc 保存入参。仅监听 picmip 节点。"
     },
     {
       "name": "dvar_set_int_raw",
@@ -896,6 +982,436 @@
       "sig": "0xa9bc7bfd",
       "proto": "void (party*, void* ref, int show_error, void* err)",
       "note": "guest lobby_leave: 0x1246174(party,ref,0,err) 把手动离开交给引擎（host 会收到）；otherwzm 202612170057 js:1188-1190。static：函数首字核对；err 由 lan_leave_reason_make(...,0x17) 造。"
+    },
+    {
+      "name": "oldmap_nk_physics_hook",
+      "offset": "0x1229f14",
+      "kind": "func",
+      "sig": "0xfc190fe8",
+      "proto": "void (u64 return0, ...); onEnter/onLeave hook",
+      "note": "static：本机 ELF 虚址转换后首字 0xfc190fe8（str d8,[sp,#-0x70]!），外方 202612242334 omc.c om_nk 物理 ID 钩子同一入口；CModule om_nk_phys 仅在 Nuketown 激活且栈上对象 u32@+8==0xffff 时改为 0xffffffff。设备未验。"
+    },
+    {
+      "name": "oldmap_parts_enter",
+      "offset": "0x2dd85e4",
+      "kind": "func",
+      "sig": "0xd10283ff",
+      "proto": "void (u64 x0, ..., part set index x3, list index x4)",
+      "note": "static：本机虚址首字 0xd10283ff（sub sp,sp,#0xa0），JS 只在首字匹配时挂 om_parts_enter；外方 202612242334 world part 601 修复同址。仅在 Nuketown 激活且 mode==1、参数槽匹配、parts 数781时修正精确四数签名；设备未验。"
+    },
+    {
+      "name": "oldmap_gfx_owner",
+      "offset": "0xd78bea0",
+      "kind": "data",
+      "note": "static：外方 omc.c 用的全局所有者指针（本机 BSS）；om_parts_enter 读 w=*ptr，然后读 w+0xe0 IDs / w+0xf0 parts。设备未验。"
+    },
+    {
+      "name": "oldmap_parts_mode_flag",
+      "offset": "0xdd60404",
+      "kind": "data",
+      "note": "static：外方 omc.c parts 钩子要求 u32==1（本机 BSS）；设备未验。"
+    },
+    {
+      "name": "oldmap_parts_mode_arg",
+      "offset": "0xdd60408",
+      "kind": "data",
+      "note": "static：外方 omc.c 要求 u32 等于入口 x3（本机 BSS）；设备未验。"
+    },
+    {
+      "name": "oldmap_parts_sets",
+      "offset": "0xdd60118",
+      "kind": "data",
+      "note": "static：外方 omc.c 读取 part set 表指针，每项两个 u32 [start,count]（本机 BSS）；设备未验。"
+    },
+    {
+      "name": "oldmap_parts_list",
+      "offset": "0xdd60100",
+      "kind": "data",
+      "note": "static：外方 omc.c 读取列表指针，每项 8 字节第二 u32 为 part id 索引（本机 BSS）；设备未验。"
+    },
+    {
+      "name": "oldmap_parts_count",
+      "offset": "0xdd5f1a8",
+      "kind": "data",
+      "note": "static：外方 omc.c 要求 u32==781（本机 BSS）；设备未验。"
+    },
+    {
+      "name": "br_goal_drain",
+      "offset": "0x2e7ee64",
+      "kind": "func",
+      "sig": "0xa9be7bfd",
+      "proto": "void (void* queue_owner); Interceptor onEnter only",
+      "note": "static：本机虚址转文件偏移后首字0xa9be7bfd / fd7bbea9，入口 bl 0x2e83114（脚本执行器），随后按 [x19+0x3b9c] 计数循环处理队列。用于 [goalq] 把 0x2210f9c/0x21e9e14 从 bot worker 线程移到该 drain；语义部分沿外方，设备未验。"
+    },
+    {
+      "name": "gpu_driver_build_guard",
+      "offset": "0x2e0d404",
+      "kind": "code",
+      "sig": "0x52800041",
+      "note": "static：renderer dlopen(libvulkan.so) 前 mov w1,#2（RTLD_NOW）；RC64 [gpudrv] 版本守卫，本机 ref/libs/libgame.so sha256 与 pin 一致且逐字节相符。"
+    },
+    {
+      "name": "gpu_driver_dlopen_return",
+      "offset": "0x2e0d40c",
+      "kind": "code",
+      "sig": "0xb400de60",
+      "note": "static：libgame renderer 在 0x2e0d408 bl dlopen 后的 cbz x0 指令；自定义驱动加载器只在此处把返回句柄换成 loader 副本。"
+    },
+    {
+      "name": "gpu_driver_wrapper_guard",
+      "offset": "0x48967fc",
+      "kind": "code",
+      "sig": "0xf9400268",
+      "note": "static：懒加载 Vulkan 包装器读取 [x19] 的 ldr x8,[x19]；RC64 [gpudrv] 版本守卫，本机静态同字节。"
+    },
+    {
+      "name": "gpu_driver_wrapper_handle",
+      "offset": "0x56748c0",
+      "kind": "data",
+      "note": "static：包装器 x19 基址上的 Vulkan 模块句柄槽（0x48967f8 ldr x19,[x19,#0x8c0]）。仅用户可选自定义驱动时写入 loader 副本句柄；默认原厂不触碰。"
+    },
+    {
+      "name": "gpu_driver_vk_opened",
+      "offset": "0xdd60fc8",
+      "kind": "data",
+      "note": "static：RC64 [gpudrv] 用作 Vulkan 已打开守卫的 BSS 槽；非空则放弃自定义驱动，避免接管已初始化引擎。"
+    },
+    {
+      "name": "lan_own_addresses",
+      "offset": "0x111211c",
+      "kind": "func",
+      "sig": "0xa9bb7bfd",
+      "proto": "void (void); native enumerator of local addresses",
+      "note": "static：RC64 [lanv4] onLeave hook 点；本机 ref/libs/libgame.so 前两字 a9bb7bfd/a90167fc 与 foreign 相同。过滤仅在枚举到 IPv4+IPv6 混合时压成 IPv4。"
+    },
+    {
+      "name": "lan_own_address_count",
+      "offset": "0x5d2b904",
+      "kind": "data",
+      "note": "static：RC64 [lanv4] 本机地址计数 s32，1..16 才处理；CN 3.10 同源，运行值未在设备单独验证。"
+    },
+    {
+      "name": "lan_own_address_family",
+      "offset": "0x5d2bcd0",
+      "kind": "data",
+      "note": "static：RC64 [lanv4] 地址族 s32[16]，2=AF_INET；仅 onLeave 内按计数读取。"
+    },
+    {
+      "name": "lan_own_address_raw",
+      "offset": "0x5d2be60",
+      "kind": "data",
+      "note": "static：RC64 [lanv4] 地址槽 16 字节/项；仅复制 family==2 的条目前移。"
+    },
+    {
+      "name": "engine_fatal_format_call",
+      "offset": "0x25f6794",
+      "kind": "code",
+      "sig": "0x97ae45c2",
+      "note": "static：adat.py 0x25f656c 0x240，0x25f6610/18 构造 1024 字节消息，0x25f678c 将 sp+0xe0 放入 x3，格式化调用后 0x25f67a0 故障退出。"
+    },
+    {
+      "name": "gsc_var_page_01",
+      "offset": "0x10f168c",
+      "kind": "code",
+      "sig": "0x530e7d0a",
+      "alts": [
+        "0x530f7d0a"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_02",
+      "offset": "0x10f1990",
+      "kind": "code",
+      "sig": "0x53124688",
+      "alts": [
+        "0x53114288"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_03",
+      "offset": "0x10f1e18",
+      "kind": "code",
+      "sig": "0x53124708",
+      "alts": [
+        "0x53114308"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_04",
+      "offset": "0x10f1e2c",
+      "kind": "code",
+      "sig": "0x11401117",
+      "alts": [
+        "0x11402117"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_05",
+      "offset": "0x10f1e48",
+      "kind": "code",
+      "sig": "0x114012f7",
+      "alts": [
+        "0x114022f7"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_06",
+      "offset": "0x10f1fb0",
+      "kind": "code",
+      "sig": "0x530e7c0a",
+      "alts": [
+        "0x530f7c0a"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_07",
+      "offset": "0x10f21b0",
+      "kind": "code",
+      "sig": "0x530e7e68",
+      "alts": [
+        "0x530f7e68"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_08",
+      "offset": "0x10f25c8",
+      "kind": "code",
+      "sig": "0x5287ffeb",
+      "alts": [
+        "0x528fffeb"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_09",
+      "offset": "0x10f25dc",
+      "kind": "code",
+      "sig": "0x91401108",
+      "alts": [
+        "0x91402108"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_10",
+      "offset": "0x10f2a24",
+      "kind": "code",
+      "sig": "0x530e7e68",
+      "alts": [
+        "0x530f7e68"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_11",
+      "offset": "0x10f2be8",
+      "kind": "code",
+      "sig": "0x530e7ec8",
+      "alts": [
+        "0x530f7ec8"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_12",
+      "offset": "0x10f2ea0",
+      "kind": "code",
+      "sig": "0x530e7f48",
+      "alts": [
+        "0x530f7f48"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_13",
+      "offset": "0x10f3238",
+      "kind": "code",
+      "sig": "0x530e7f48",
+      "alts": [
+        "0x530f7f48"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_14",
+      "offset": "0x10f5070",
+      "kind": "code",
+      "sig": "0x530e7e88",
+      "alts": [
+        "0x530f7e88"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_15",
+      "offset": "0x10f92c8",
+      "kind": "code",
+      "sig": "0x530e7f08",
+      "alts": [
+        "0x530f7f08"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_16",
+      "offset": "0x10f9694",
+      "kind": "code",
+      "sig": "0x530e7f48",
+      "alts": [
+        "0x530f7f48"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_17",
+      "offset": "0x10fc414",
+      "kind": "code",
+      "sig": "0x530e7d0a",
+      "alts": [
+        "0x530f7d0a"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_18",
+      "offset": "0x10fd43c",
+      "kind": "code",
+      "sig": "0x53124428",
+      "alts": [
+        "0x53114028"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_19",
+      "offset": "0x10fd44c",
+      "kind": "code",
+      "sig": "0x11401108",
+      "alts": [
+        "0x11402108"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_20",
+      "offset": "0x10fd54c",
+      "kind": "code",
+      "sig": "0x530e7ec9",
+      "alts": [
+        "0x530f7ec9"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_21",
+      "offset": "0x1107ab8",
+      "kind": "code",
+      "sig": "0x530e7e88",
+      "alts": [
+        "0x530f7e88"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_22",
+      "offset": "0x1107c84",
+      "kind": "code",
+      "sig": "0xd36db038",
+      "alts": [
+        "0xd36cac38"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_23",
+      "offset": "0x1107ce4",
+      "kind": "code",
+      "sig": "0xd36db100",
+      "alts": [
+        "0xd36cad00"
+      ],
+      "note": "static：ref/libs/libgame.so 3.10 CN，Capstone 校验页寻址与分配，见 reverse/findings/verdansk-pages-20270101.md。"
+    },
+    {
+      "name": "gsc_var_page_list",
+      "offset": "0xc5fea40",
+      "kind": "data",
+      "note": "static：Recomp 202701010023 [gscvars] 页表指针，已分配后禁止更改页大小。"
+    },
+    {
+      "name": "engine_rejoin_part_guard",
+      "offset": "0x1730cac",
+      "kind": "code",
+      "sig": "0xb002d0c9",
+      "note": "static：otherwzm 202612251347 [rejoin] 与 ref/libs/libgame.so 56 字节逐字节一致；断线重连武器部件越界读守卫。labengfix 只在原字节匹配时写入新指令。"
+    },
+    {
+      "name": "engine_map_icon_3",
+      "offset": "0x437384c",
+      "kind": "code",
+      "sig": "0xf0fe0b01",
+      "alts": ["0x1400001b"],
+      "note": "static：otherwzm 202612251347 [mapicon] 与 ref/libs/libgame.so 一致；小地图类型 3 返回无背景，避免 fatal DEV ERROR 10609/10610。"
+    },
+    {
+      "name": "engine_map_icon_4",
+      "offset": "0x4373860",
+      "kind": "code",
+      "sig": "0xf0fe0b01",
+      "alts": ["0x14000016"],
+      "note": "static：otherwzm 202612251347 [mapicon] 与 ref/libs/libgame.so 一致；小地图类型 4 返回无背景，避免 fatal DEV ERROR 10609/10610。"
+    },
+    {
+      "name": "engine_fx_event_null_tag",
+      "offset": "0x12e5928",
+      "kind": "code",
+      "sig": "0x93407c30",
+      "alts": ["0xaa1f03f0"],
+      "note": "static：otherwzm 202612251347 [fxevents] 与 ref/libs/libgame.so 一致；粒子效果无 tag 表时不再解引用空 x5。"
+    },
+    {
+      "name": "engine_fx_event_null_caller",
+      "offset": "0x12e4c4c",
+      "kind": "code",
+      "sig": "0x2a1f03e1",
+      "alts": ["0xb40000c5"],
+      "note": "static：otherwzm 202612251347 [fxevents] 与 ref/libs/libgame.so 一致；调用方 x5 为空时跳过效果事件调用。"
+    },
+    {
+      "name": "engine_glass_pane_lookup",
+      "offset": "0x25617a4",
+      "kind": "func",
+      "sig": "0xb004f5e8",
+      "proto": "glass_data *pane_lookup(unsigned int pane, unsigned int *at)",
+      "note": "static：otherwzm 202612251347 [glass] 与 ref/libs/libgame.so 一致；核子镇窗格索引超出 +0x7c 列表长度时返回空，避免撞窗/跳窗时空读。labengfix 用 replaceFast 包装原函数。"
+    },
+    {
+      "name": "set_screen_refresh_rate",
+      "offset": "0x29afb6c",
+      "kind": "func",
+      "sig": "0xd10143ff",
+      "proto": "void (float)",
+      "note": "static：libgame 入口首字 0xd10143ff（sub sp,sp,#0x50），float 参数在 s0。0x1449cd4 经 BL 调用；labFrameDispatch 的原生 frame_refresh 监听此入口，只在该返回点把 s0 写成用户 fps_limit。otherwzm 202612280205 js:5671-5677 同址。"
+    },
+    {
+      "name": "set_screen_refresh_rate_return",
+      "offset": "0x1449cd8",
+      "kind": "code",
+      "sig": "0xb903e293",
+      "note": "static：0x1449cd0 scvtf s0,w19；0x1449cd4 bl 0x29afb6c（首字 0x945597a6）；返回点 0x1449cd8 为 str w19,[x20,#0x3e0]。frame_refresh 只在此返回地址改 s0；另一处 bl 0x29afb6c 的 0 请求不受影响。"
+    },
+    {
+      "name": "fps_refresh_sent",
+      "offset": "0x567e3e0",
+      "kind": "data",
+      "note": "显示刷新率已发送缓存（int，文件初值 -1）；0x1449cc4 读它与 w19 比较，0x1449cd8 写回引擎目标。目标 fps 变化时 C 帧分发器写 -1，让下一帧重新请求显示刷新率。static：0x1449cc0..0x1449cdc。"
     }
   ]
 }

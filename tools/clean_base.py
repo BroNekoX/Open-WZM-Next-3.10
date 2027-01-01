@@ -469,7 +469,17 @@ def _oldmap_segment(name):
 JS_LABJS = _oldmap_segment('JS_LABJS')
 JS_OLDPMAPS = _oldmap_segment('JS_OLDPMAPS')
 JS_OLDMAP_PATCH = _oldmap_segment('JS_OLDMAP_PATCH')
-JS_OLDMAP_INSTALL = _oldmap_segment('JS_OLDMAP_INSTALL')
+def _map_installer():
+    src = _oldmap_segment('JS_OLDMAP_INSTALL')
+    marker = '/*__MAPS2__*/[]'
+    if src.count(marker) != 1:
+        die('地图扩展清单锚点不唯一')
+    with open(os.path.join(paths.OPENWZM, 'maps', 'oldmaps.json'), encoding='utf-8') as f:
+        extra = json.load(f)['maps2']
+    return src.replace(marker, json.dumps(extra, separators=(',', ':')))
+
+
+JS_OLDMAP_INSTALL = _map_installer()
 
 # 启动页资源页（v6.0.0-Beta8）：wzm 桥、地图/内容状态、ALL GAME CONTENT。
 # 它们依赖 labOmInstall 的 libcurl / 经典地图状态，所以只在 oldmap 这一组里拼；
@@ -753,6 +763,15 @@ def splice_js(js, with_js=True, probe=False, oldmap=False, brd=True):
     js, made['labbotdmg'] = splice_js_block(js, 'labbotdmg', JS_ANCHOR_BOOT, JS_BOTDAMAGE)
     js, made['labperf'] = splice_js_block(js, 'labperf', JS_ANCHOR_SETTINGS, JS_PERF)
     js, made['labgpu'] = splice_js_block(js, 'labgpu', JS_ANCHOR_BOOT, JS_GPU)
+    # The normalized save exists before Vulkan install; the first UI pump is too late.
+    js, made['labbrrequest'] = splice_js_block(js, 'labbrrequest', 'const cur=s;',
+        'globalThis.labVerdanskRequested=[48,64,96].includes(s.counts.mp_mgl_verdansk);')
+    js, made['labbrcapacity'] = splice_js_block(js, 'labbrcapacity',
+        "if(installed||m.name!=='libgame.so')return;installed=true;", js_src('src', 'js', 'br_capacity.js'))
+    js, made['labbrready'] = splice_js_block(js, 'labbrready', "pre+=(globalThis.labSettingsLua||'');",
+        js_src('src', 'js', 'br_ready.js'))
+    js, made['labgrade'] = splice_js_block(js, 'labgrade', 'globalThis.labCombatCfg=s.combat;',
+                                        js_src('src', 'js', 'color_grade.js'))
     js, made['labfg'] = splice_js_block(js, 'labfg', JS_ANCHOR_BOOT, JS_FRAMEGEN)
     js, made['labglyph'] = splice_js_block(js, 'labglyph', JS_ANCHOR_BOOT, JS_GLYPH)
     js, made['labengfix'] = splice_js_block(js, 'labengfix', JS_ANCHOR_BOOT, JS_ENGINE)
@@ -1044,6 +1063,8 @@ def check_assembled(base_js, res, gfx_extra, body, page, checkdir=CHECK_DIR, ver
     allowed.add('labfatal')
     allowed.add('labperf')
     allowed.add('labgpu')
+    allowed.update(('labbrrequest', 'labbrcapacity', 'labbrready'))
+    allowed.add('labgrade')
     allowed.add('labfg')
     allowed.add('labglyph')
     allowed.add('labengfix')

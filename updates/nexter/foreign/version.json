@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "package": "com.activision.callofduty.wzm310x",
+  "version": "71010(v7.1.0-recomp.202701010023-otherwzm)",
+  "base": {
+    "size": 30086049,
+    "sha256": "56f58bba4a71eaeed02f9396a9a427b717ead0e491ec628d9c2be1c54afd8363",
+    "download": 64103,
+    "patch": "1194e4bad808c30e823339e164086a98e821c9d566a4e09a501397eddd26b62d"
+  },
+  "arm": {
+    "size": 350179525,
+    "sha256": "1a2d934164ee998b8259af3e0d8fbfe582c3a88c0e07fa61d20736f45584a518",
+    "download": 2402050,
+    "patch": "cef34d6f8f068e0ade94b831c395469c2ff4a5a5ee7ecd24738869f22329c65d"
+  },
+  "signature": "MEQCIFBPwrg0bfBh1/PQU7pGdwFNlieW6h+vXRVrVS4p7ma2AiAlpt0X9PwxnxPOZVQgSNm/9JiXRirehvx5ZkrE7JcEMA=="
+}

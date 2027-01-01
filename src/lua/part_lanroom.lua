@@ -293,6 +293,7 @@ function M.buildRoom(parent)
     end
   end
 
+  local leaveRoom
   local function refresh()
     local st = rawget(_G, 'ProjectWZMLanState')
     if type(st) ~= 'table' then st = M._lanRoomRosterCache.empty end
@@ -317,9 +318,15 @@ function M.buildRoom(parent)
       end
       roleName = host and 'host' or ((n > 1) and 'guest' or 'solo')
     end
-    local joinAt = tonumber(lab.lanRoomJoinAt) or 0
-    local joining = (not host) and (n <= 1) and joinAt > 0 and (os.time() - joinAt) < 30
+    local joining = roleName == 'solo' and (st.joinBusy or lab.lanRoomJoinAt ~= nil)
     role = joining and 'joining' or roleName
+    if not lab.lanRoomDismissed then leaving = false end
+    -- 预建的隐藏 UI 也会调用 refresh；只有已显示的房间能消费本次取消回执。
+    if menu.__labRoomRefresh and lab.lanExitPending and lab.lanJoinSeq == st.joinAck and
+        role == 'guest' and tonumber(st.lanGuest) == 1 and tonumber(st.partyActive) == 1 and tonumber(st.partyHost) == 0 then
+      leaveRoom()
+      return
+    end
 
     local hostName = nil
     for i = 1, #list do if list[i].host then hostName = list[i].name break end end
@@ -410,7 +417,7 @@ function M.buildRoom(parent)
       waitShown = showWait
       setVisible(waitLbl, showWait)
     end
-    waitLbl:setText(role == 'guest' and '等待房主开始游戏…' or
+    waitLbl:setText(lab.lanExitPending and '正在取消加入…' or role == 'guest' and '等待房主开始游戏…' or
       (role == 'joining' and '正在加入房间…' or '未在房间中'))
     if leaveShown ~= true then
       leaveShown = true
@@ -492,8 +499,19 @@ function M.buildRoom(parent)
     refresh()
   end
 
-  local function leaveRoom()
+  leaveRoom = function()
     if leaving then return end
+    if role == 'joining' then
+      -- 未提交的搜索可立即取消；已提交则等真实 guest 形成后走同一个退出入口。
+      if lab.lanExitPending then return end
+      lab.lanExitPending = true
+      lab.lanCmdSeq = (tonumber(lab.lanCmdSeq) or 0) + 1
+      lab.lanJoinSeq = lab.lanCmdSeq
+      rawset(_G, 'ProjectWZMLanCmd', tostring(lab.lanCmdSeq) .. '|cancel|')
+      waitLbl:setText('正在取消加入…')
+      return
+    end
+    lab.lanExitPending = nil
     leaving = true
     lab.lanRoomDismissed = true
     lab.lanRoomJoinAt = nil

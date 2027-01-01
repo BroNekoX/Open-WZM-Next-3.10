@@ -30,7 +30,12 @@ MO = {
     'crumbsDropped': 5, 'crumbVotes': 6, 'badModules': 9, 'badPipelines': 10,
     'drawsKept': 11, 'slotBusy': 12, 'unknownCmd': 13, 'dupBinds': 14, 'frames': 20,
     'halfrate': 22, 'halfSkippedDispatches': 23, 'halfSkippedCopies': 24,
-    'clamp': 40, 'clampCount': 41, 'clamped': 42, 'clampRejected': 43, 'clampAllocFailures': 44,
+    'clamp': 40, 'clampCount': 41, 'clamped': 42, 'clampRejected': 43, 'clampAllocFailures': 44, 'hhasMiss': 45,
+    'fieldModules': 46, 'fieldFolds': 47, 'fieldRejected': 48,
+    'fmaModules': 49, 'fmaFolds': 50, 'fmaChainRejected': 51, 'fma': 52,
+    'identModules': 53, 'identFolds': 54, 'identChainRejected': 55, 'ident': 56, 'grade': 57, 'graded': 62,
+    # C1：计算管线同管线重复绑定被跳过（本项目新增，上游没有这一格）
+    'dupCompute': 15,
 }
 
 # stats() 必须带的字段（本任务点名的上游 GB.stats 子集）。
@@ -38,6 +43,12 @@ STATS = ('merge', 'crumbs', 'mdi', 'merged', 'draws', 'crumbsDropped', 'badModul
          'badPipelines', 'drawsKept', 'slotBusy', 'dupBinds', 'frames', 'halfrate',
          'halfSkippedDispatches', 'halfSkippedCopies', 'unknownCmd', 'wrapped', 'err')
 STATS = STATS + ('clamp', 'clampCount', 'clamped', 'clampRejected', 'clampAllocFailures')
+# P8：hhas 走满 64 格仍未命中 —— 这条静默路径必须可计数，否则「管线被判成可合并」无法证伪。
+STATS = STATS + ('hhasMiss',)
+# C1：计算管线重复绑定被跳过的次数（在线 A/B 时要能看出这条优化有没有生效）。
+STATS = STATS + ('dupCompute',)
+STATS = STATS + ('fmaModules', 'fmaFolds', 'fmaChainRejected', 'fma')
+STATS = STATS + ('identModules', 'identFolds', 'identChainRejected', 'ident')
 
 # 有专属包装的函数（special 表）。
 SPECIAL = ('vkCmdDrawIndexedIndirect', 'vkCmdDrawIndirect', 'vkCmdBindPipeline', 'vkCmdFillBuffer',
@@ -107,7 +118,7 @@ class SourceTest(unittest.TestCase):
     def test_frame_fn_and_proc_hooks(self):
         src = read(JS)
         self.assertIn('FRAME_FN=0x209f6f0', src)
-        self.assertIn('if(halfMask)Interceptor.attach(labgame.base.add(FRAME_FN),{onEnter:cm.gb_frame});', src)
+        self.assertIn('if(halfMask)globalThis.labFrameDispatch.add(cm.gb_frame);', src)
         self.assertIn("var exs=['vkGetDeviceProcAddr','vkGetInstanceProcAddr'];", src)
         self.assertIn('vkGetInstanceProcAddr', src)
         self.assertEqual(len(re.findall(r"exs=\[[^\]]*\]", src)), 1)
@@ -119,8 +130,8 @@ class SourceTest(unittest.TestCase):
     def test_minimal_wrap_set_when_merge_off(self):
         """上游 :380 的那行逻辑保留（含 wantClamp 的 vkCreateShaderModule 例外）。"""
         src = read(JS)
-        line = "if(!wantMerge&&name!=='vkCmdFillBuffer'&&!(halfMask&&AMORT.indexOf(name)>=0)&&!(wantClamp&&name==='vkCreateShaderModule'))return ret;"
-        self.assertIn(line, src)
+        line = "if(!wantMerge&&name!=='vkCmdFillBuffer'&&!(halfMask&&AMORT.indexOf(name)>=0)&&!((wantClamp||wantFma||wantIdent||globalThis.labGrade)&&name==='vkCreateShaderModule'))return ret;"
+        self.assertIn(squash(line), squash(src))
         m = re.search(r'var AMORT=\[([^\]]*)\];', src)
         self.assertTrue(m)
         self.assertEqual(len(re.findall(r"'vk[A-Za-z]+", m.group(1))), 7)
@@ -216,9 +227,9 @@ class CSourceTest(unittest.TestCase):
     def test_c_cells_and_structures(self):
         for tok in ('extern volatile u32 M[64];', 'extern void * volatile R[${NR}];',
                     'typedef struct { void * volatile key; u32 kind, cnt, stride, pad; u64 buf, off; } P;',
-                    'extern P S[64];', 'typedef struct { void * volatile key; u64 pipe; } GP;',
+                    'extern P S[64];', 'typedef struct { void * volatile key; u64 pipe; u32 blocked, pad; } GP;',
                     'extern GP G[64];', 'extern volatile u64 HB[8192];', 'extern volatile u64 HM[8192];',
-                    'typedef struct { void * volatile key; u32 cls, par; } CCE;', 'extern CCE CC[64];'):
+                    'typedef struct { void * volatile key; u32 cls, par; u64 pipe; } CCE;', 'extern CCE CC[64];'):
             self.assertIn(tok, self.c, tok)
 
     def test_hashes_match_upstream(self):
@@ -237,13 +248,37 @@ class CSourceTest(unittest.TestCase):
 
     def test_draw_run_merge(self):
         # 连续、drawCount==1、同 buffer/stride、紧接上一条记录 -> 合并；单次上限 1024。
-        self.assertIn('off==p->off+(u64)p->cnt*stride&&p->cnt+cnt<=1024', self.sq)
+        self.assertIn('off>=p->off&&off-p->off==(u64)p->cnt*stride&&cnt<=1024u-p->cnt', self.sq)
         self.assertIn('if(!ok||cnt!=1||stride<(kind==1?20u:16u))', self.sq)
         self.assertIn('voidw_di(void*c,u64buf,u64off,u32cnt,u32stride){draw(1,c,buf,off,cnt,stride);}', self.sq)
         self.assertIn('voidw_dn(void*c,u64buf,u64off,u32cnt,u32stride){draw(2,c,buf,off,cnt,stride);}', self.sq)
 
     def test_duplicate_graphics_bind_is_skipped(self):
         self.assertIn('if(bp==0){GP*g=&G[six(c)];if(g->key==c&&g->pipe==pipe){M[14]++;return;}}', self.sq)
+
+    def test_duplicate_compute_bind_is_skipped(self):
+        """C1：绑同一计算管线是 Vulkan 定义的 no-op，跳过只省 driver/CPU 提交（不改命令流语义）。
+
+        依据（runtime）：docs/GPU-PASSES.md §8.3 —— 1 秒 7863 次 compute bind 里连续完全相同 1078 次
+        （13.7%，≈18 次/帧）。图形管线那条（M[14]）不动，两条路径各自记账。
+        """
+        self.assertIn('if(bp==1){CCE*e=&CC[six(c)];if(e->key==c&&e->pipe==pipe){M[15]++;return;}}', self.sq)
+        # compute bind point 与已记录的图形状态独立：非重复计算绑定不先冲刷待合并 draw；图形绑定保持原顺序。
+        self.assertIn('return;}}if(bp!=1)gb_flush(c);if(bp==1)', self.sq)
+        self.assertNotIn('return;}}gb_flush(c);if(bp==1)', self.sq)
+        # 记住句柄与 class 的唯一位置：绑定之后、透传给 driver 之前（跳过路径不改 class，因为管线没变）。
+        self.assertIn('if(bp==1){CCE*e=&CC[six(c)];if(e->key==c){e->cls=mget(KP,VP,pipe);e->pipe=pipe;}}', self.sq)
+        # 每条命令缓冲开始时必须清掉上次的管线（否则会误跳过真正的第一次绑定）。
+        self.assertIn('e->key=c;e->cls=0;e->par=M[20];e->pipe=0;', self.sq)
+        # CCE 多了一个 8 字节句柄字段：JS 的 cell 必须跟着放大（64*24），否则越界写别的 cell。
+        self.assertIn('typedefstruct{void*volatilekey;u32cls,par;u64pipe;}CCE;', self.sq)
+        self.assertIn('CC=cell(64*24)', self.src)
+        self.assertNotIn('CC=cell(64*16)', self.src)
+        # 旧计数与旧哈希约束一个都不许动。
+        self.assertIn('if(!M[0]||!M[2]||M[13])return0;', self.sq)
+        self.assertIn('if(g->blocked){M[11]++;return0;}', self.sq)
+        self.assertIn('g->key=c;g->pipe=pipe;g->blocked=M[10]&&hhas(HB,pipe)?1u:0u;', self.sq)
+        self.assertIn('v^=v>>29;v*=0xbf58476d1ce4e5b9ULL;v^=v>>32;return(u32)(v&8191);', self.sq)
 
     def test_crumb_drop(self):
         for tok in ('if(size==4&&off==0&&data!=0)', 'if(M[1]&&M[6]>3000&&buf==cand){M[5]++;return;}',
@@ -257,8 +292,8 @@ class CSourceTest(unittest.TestCase):
                     'if(skipc(c)){M[23]++;return;}'):
             self.assertIn(tok, self.sq, tok)
         # class 1 / class 2 的入口名映射与上游一致；class 2 只有在掩码含 2 时才生效。
-        self.assertIn('if(pre(nm,"cs_update_msm_prepass"))cls=1;', self.sq)
-        self.assertIn('pre(nm,"cs_light_sensor")||pre(nm,"cs_sample_neural_lightgrid")||pre(nm,"cs_del_sh_sample_lightgrid")', self.sq)
+        self.assertIn('if(pre(nm,"cs_update_msm_prepass",nb))*cls=1;', self.sq)
+        self.assertIn('pre(nm,"cs_light_sensor",nb)||pre(nm,"cs_sample_neural_lightgrid",nb)||pre(nm,"cs_del_sh_sample_lightgrid",nb)', self.sq)
 
     def test_clamp_want_gate_uses_live_oldmap_state(self):
         src = read(JS)
@@ -272,11 +307,18 @@ class CSourceTest(unittest.TestCase):
         self.assertNotIn('labOmProbe.probe();setTimeout', src)
         # 没旧图 / oldmap_clamp=0 时 M[40] 必须为 0；门控全关与 clamp 也要允许 install 继续。
         self.assertIn('M.add(4*MO.clamp).writeU32(wantClamp?1:0);', src)
-        self.assertIn('if(!wantMerge&&!wantCrumbs&&!halfMask&&!wantClamp){ST.state=\'off\';', src)
+        self.assertIn('if(!globalThis.labGrade&&!wantMerge&&!wantCrumbs&&!halfMask&&!wantClamp&&!wantFma&&!wantIdent){ST.state=\'off\';', src)
+        self.assertIn("var wantFma=String(CFG.gpu_fma??'1')!=='0';", src)
+        self.assertIn('M.add(4*MO.fma).writeU32(wantFma?1:0);', src)
+        self.assertIn("var wantIdent=String(CFG.gpu_ident??'1')!=='0';", src)
+        self.assertIn('M.add(4*MO.ident).writeU32(wantIdent?1:0);', src)
+        self.assertIn('if (M[52] && (mask & SPV_FMA)) {', c_source(src))
         self.assertIn("logx({msg:'bindless image index clamp on (converted maps installed)'})", src)
         self.assertNotIn('glib.h', src)
         self.assertNotIn('__wzmPhys', src)
         self.assertNotIn('oldmap_clamp.js', src[src.index('var MO={'):])
+        # B1 的 labOmProbe 必须在 boot 期就存在，否则 install() 的同步 probe 读不到、
+        # M[40] 恒为 0（12-17 日志已见 clamp:0 + 旧图已装）。由 test_clean_base 锁锚点顺序。
 
     def test_layout_294_hook_and_m40_m41(self):
         src = read(JS)
@@ -293,34 +335,58 @@ class CSourceTest(unittest.TestCase):
     def test_spv_clamp_contract(self):
         sq = self.sq
         # 入口校验、binding 294 的 decoration、32-bit unsigned int 类型、GLSL.std.450 和首函数定位。
-        for tok in ('if(words<5||code[0]!=0x07230203u)return0;',
-                    'if(op==71&&n>=4&&code[i+2]==33&&code[i+3]==294)var=code[i+1];',
+        for tok in ('if(words<5||code[0]!=0x07230203u||!code[3]||code[3]>0x3fffffu)return0;',
+                    'if(op==71&&n>=4&&code[i+2]==33&&code[i+3]==294&&!spv_isvar(vars,nvar,code[i+1])){',
+                    'if(nvar==8)return0;vars[nvar++]=code[i+1];',
                     'if(op==21&&n==4&&code[i+2]==32&&code[i+3]==0&&!tuint)tuint=code[i+1];',
-                    'pre((constchar*)&code[i+2],"GLSL.std.450")',
+                    'pre((constchar*)&code[i+2],"GLSL.std.450",(n-2)*4)',
                     'if(op==54&&!first_fn)first_fn=i;',
-                    'if((op==65||op==66)&&n>=5&&code[i+3]==var)nac++;',
-                    'if(!var||!tuint||!glsl||!first_fn||!after_deco||after_deco>=words)return0;',
+                    'if((op==65||op==66)&&n>=5&&spv_isvar(vars,nvar,code[i+3]))nac++;',
+                    'if(!nvar||!tuint||!glsl||!first_fn||!after_deco||after_deco>=words)return0;',
                     'if(!nac)return0;',
-                    'u32mx=M[41]?M[41]-1:208895;'):
+                    'u32mx=M[41]?M[41]-1:208895;',
+                    'spv_isvar(constu32*vars,intnvar,u32id)',
+                    'if(op==28&&n==4&&code[i+1]==arrty)lenid=code[i+3];',
+                    'u32arrlen=0xffffffffu;',
+                    'if(arrlen&&arrlen-1<mx)mx=arrlen-1;'):
             self.assertIn(tok, sq, tok)
-        # 插入的两个常量 + 每条 access 的 OpBitwiseAnd + GLSL UMin(38) + 替换原 index。
-        for tok in ('out[o++]=(4u<<16)|43;out[o++]=tuint;out[o++]=c_mask;out[o++]=0x3ffff;',
-                    'out[o++]=(5u<<16)|199;out[o++]=tuint;out[o++]=t1;out[o++]=code[i+4];out[o++]=c_mask;',
-                    'out[o++]=(7u<<16)|12;out[o++]=tuint;out[o++]=t2;out[o++]=glsl;out[o++]=38;out[o++]=t1;out[o++]=c_max;',
-                    'for(u32j=0;j<n;j++)out[o+j]=code[i+j];out[o+4]=t2;o+=n;i+=n;continue;',
+        # 65/66 的 word4 是首个 index；OpLoad 是 61（word4 是 MemoryAccess），不匹配改写条件。
+        # 注入的 OpExtInst(UMin) 以 tuint 为 Result Type，因此 index 的 Result Type 必须恰为 tuint。
+        for tok in ('staticintspv_rtop(u32op)',
+                    'u32tyN=bound,*ty=out+(cap-tyN);for(u32j=0;j<tyN;j++)ty[j]=0;',
+                    'if(spv_rtop(op)&&n>=3&&code[i+2]<tyN)ty[code[i+2]]=code[i+1];',
+                    '&&n>=5&&spv_isvar(vars,nvar,code[i+3])&&code[i+4]<tyN&&ty[code[i+4]]==tuint)nac++;',
+                    '&&n>=5&&spv_isvar(vars,nvar,code[i+3])&&code[i+4]<tyN&&ty[code[i+4]]==tuint){'):
+            self.assertIn(tok, sq, tok)
+        # ty 只有原 code[3] 项；bound 在分配 id 后变大，index 边界必须仍用 tyN（原 bound）。
+        self.assertNotIn('code[i+4]<bound', sq)
+        self.assertIn('OpInBoundsAccessChain(66)', self.c)
+        self.assertIn('OpLoad(61)', self.c)
+        # 只插一个上界常量 + 每条 access 的 GLSL UMin(38)；旧实现多余的 AND 掩码已删除。
+        for tok in ('u32c_max=bound++,id0=bound;bound+=nac;',
+                    'out[o++]=(4u<<16)|43;out[o++]=tuint;out[o++]=c_max;out[o++]=mx;',
+                    'out[o++]=(7u<<16)|12;out[o++]=tuint;out[o++]=t;out[o++]=glsl;out[o++]=38;out[o++]=code[i+4];out[o++]=c_max;',
+                    'for(u32j=0;j<n;j++)out[o+j]=code[i+j];out[o+4]=t;o+=n;i+=n;continue;',
                     'out[3]=bound;*outw=o;returnout;',
                     'if(!out){M[44]++;return0;}'):
             self.assertIn(tok, sq, tok)
+        self.assertNotIn('c_mask', sq)
+        self.assertNotIn('(5u<<16)|199', sq)
         # w_sm 只在 M[40] 时重写；失败回退原 module 并计数；成功计数；free 输出。
-        for tok in ('if(M[40]&&ci){',
-                    'cl=spv_clamp(w0,*(constu64*)(ci+24)/4,&ow);',
-                    'if(cl){for(intj=0;j<40;j++)ci2[j]=ci[j];*(u64*)(ci2+24)=ow*4;*(u32**)(ci2+32)=cl;use=ci2;}',
-                    'if(cl){if(r==0)M[42]++;else{M[43]++;r=((fcsm)R[${IDX.vkCreateShaderModule}])(d,ci,al,out);}free(cl);}'):
+        for tok in ('if(M[40]&&(mask&SPV_CLAMP)){',
+                    'next=spv_clamp(code,words,&words);',
+                    'next=spv_fma(code,words,&words,&nf);',
+                    'next=spv_fields(code,words,&words,&folds);',
+                    'next=spv_ident(code,words,&words,&nid);',
+                    'if(next){if(owned)free(owned);code=owned=next;}',
+                    'info.bytes=words*4;info.code=code;',
+                    'if(clamped){if(!r)M[42]++;elseM[43]++;}',
+                    'if(r!=0)r=((fcsm)R[${IDX.vkCreateShaderModule}])(d,ci,al,out);'):
             self.assertIn(tok, sq, tok)
         # 原有 DrawID 拦截仍然只认 4426（没有搬上游 4424..4427 的放宽）。
-        self.assertIn('if(op==71&&wc>=4&&w[i+2]==11&&w[i+3]==4426)bad=1;', sq)
+        self.assertIn('if(op==71&&wc>=4&&w[i+2]==11&&w[i+3]==4426)*bad=1;', sq)
         self.assertNotIn('w[i+3]>=4424', sq)
-        self.assertIn('if(pre(nm,"cs_update_msm_prepass"))cls=1;', sq)
+        self.assertIn('if(pre(nm,"cs_update_msm_prepass",nb))*cls=1;', sq)
         # 计数器编号与 JS MO 表一致，且 M[42]/[43]/[44] 只出现在 clamp 路径。
         for n in (40, 41, 42, 43, 44):
             self.assertIn('M[%d]' % n, self.c, 'M[%d] 是 clamp 的计数器' % n)

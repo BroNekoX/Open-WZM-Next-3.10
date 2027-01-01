@@ -8,7 +8,7 @@
 --
 -- 页面契约（集成方按名字调）：
 --   M.buildBrInto(parent, lab, done) -> refresh()
---       在 parent 里画「战区」子页：左列 4 行 / 右列 5 行，行距 88（硬约束）。
+--       在 parent 里画「战区」子页：左列 2 行 / 右列 5 行，行距 88（硬约束）。
 --       任何一次点选只做两件事：写 lab.brXxx、置 lab.pendingBR = true，然后调 done()。
 --       绝不在这里写引擎 dvar / Lobby —— 那是引导体（lab_boot.lua）起图前那一拍的事，
 --       写什么、写到哪、取值范围，全在 M.brWritePlan 里。
@@ -19,13 +19,6 @@
 --   runtime     设备上现场验证过（本文件**没有**任何一项是这个等级）
 --   hypothesis  推断，不进正式逻辑 —— 这几项页面只存值，写入清单里 write = nil
 -- ============================================================================
-
--- 两张 BR 图。sub = 该图的 BR 子模式串（写进字符串 dvar 用，见 brWritePlan）；
--- bots = 该图的人机上限（老外 defaultLua:601，佛丹斯科 31 是他们 DEV ERROR 5225 换来的）。
-local partBrMaps = {
-  { ref = 'mp_mgl_escape4',  cn = '重生岛',   sub = 'resurgence_mgl', bots = 48 },
-  { ref = 'mp_mgl_verdansk', cn = '佛丹斯科', sub = 'resurgence_mgl', bots = 31 },
-}
 
 -- 引导体写入清单。字段固定：
 --   key       lab 上的键（页面只写这个）
@@ -46,15 +39,10 @@ local partBrWritePlan = {
     note = '老外 defaultLua:877 写引擎时一律 min(brDifficulty,3)：引擎的机器人难度只有 0..3，' ..
            'ELITE(4) 是他们原生导演（brd_set_diff + 0x21ef5d8）另加的一层，不是引擎档位。' ..
            '所以本页只给 0..3，不画 ELITE 档。' },
-  { key = 'brBotsAlly', cn = '我方人机', evidence = 'static',
-    write = 'Lobby.<e91bda4a0c29fab>(Lobby.BotTeams.FFA, brBotsAlly + brBotsEnemy)',
-    range = '0..(本图人机上限-1)，且与 brBotsEnemy 之和不超上限',
-    note = 'BR 里双方人机都算 FFA 池（老外 defaultLua:874-876），主机自己是 +1；' ..
-           '我们 lab_boot 现有 assignBrBots 也是 FFA。上限取 ProjectWZMBRBots[map]。' },
-  { key = 'brBotsEnemy', cn = '敌方人机', evidence = 'static',
-    write = '同上（与 brBotsAlly 相加后一次写 FFA）',
-    range = '1..本图人机上限',
-    note = '至少 1，否则整局没有对手。上限 重生岛 48 / 佛丹斯科 31。' },
+  { key = 'brCounts', cn = '总人数', evidence = 'static',
+    write = 'assignBrBots：按总人数扣除真人后写入 Lobby.BotTeams.FFA',
+    range = '佛丹斯科 32 / 48 / 64 / 96；重生岛 32 / 48',
+    note = '总人数由基本页按地图保存，不能分别写入友军和敌军。' },
   { key = 'brSpawn', cn = '重生方式', evidence = 'static',
     write = "字符串 dvar '#x37611a2790a0bf7fe' = ('air' 时 ProjectWZMBRResurgence[map]，'ground' 时 '')",
     range = 'air / ground',
@@ -120,25 +108,10 @@ local function buildBrInto(parent, lab, done, y0)
   end
 
   -- ---- 默认值：只在第一次画时补，绝不覆盖玩家已经选过的值 ----
-  local function mapInfo(ref)
-    for i = 1, #partBrMaps do
-      if partBrMaps[i].ref == ref then return partBrMaps[i] end
-    end
-    return nil
-  end
-  local function capNow()
-    local m = mapInfo(lab.brMap)
-    return m and m.bots or 31
-  end
-
-  if mapInfo(lab.brMap) == nil then
+  if lab.brMap ~= 'mp_mgl_escape4' and lab.brMap ~= 'mp_mgl_verdansk' then
     lab.brMap = (lab.selectedMap == 'mp_mgl_verdansk') and 'mp_mgl_verdansk' or 'mp_mgl_escape4'
   end
   lab.brDifficulty = partBrClamp(lab.brDifficulty, 0, 3)
-  if type(lab.brBotsAlly) ~= 'number' then lab.brBotsAlly = math.floor(capNow() / 2) end
-  if type(lab.brBotsEnemy) ~= 'number' then lab.brBotsEnemy = capNow() - lab.brBotsAlly end
-  lab.brBotsAlly = partBrClamp(lab.brBotsAlly, 0, capNow() - 1)
-  lab.brBotsEnemy = partBrClamp(lab.brBotsEnemy, 1, capNow())
   if lab.brSpawn ~= 'ground' and lab.brSpawn ~= 'air' then lab.brSpawn = 'air' end
   if lab.brPlane == nil then lab.brPlane = 0 end
   if lab.brLootTable ~= 'horizontal' and lab.brLootTable ~= 'resurgence_mgl' then
@@ -147,7 +120,6 @@ local function buildBrInto(parent, lab, done, y0)
   if lab.brAirdrop ~= 'low' and lab.brAirdrop ~= 'high' then lab.brAirdrop = 'std' end
   if lab.brCircle ~= 'slow' and lab.brCircle ~= 'fast' then lab.brCircle = 'std' end
 
-  -- ---- 三种控件：按钮 / 单选行 / 加减行 ----
   -- 按钮：文字做按钮的子元素（不另铺同位文字层，免得挡住点击）。
   local function btn(key, label, x, y, w, h, fn, size)
     local e = LUI.UIButton.new()
@@ -176,7 +148,6 @@ local function buildBrInto(parent, lab, done, y0)
   end
 
   local refreshers = {}
-  local function addRefresher(f) refreshers[#refreshers + 1] = f end
 
   -- 单选行：标签 + n 个等宽按钮；选中态黄底深字。
   local function pickRow(key, x, y, label, opts, getv, setv)
@@ -199,79 +170,26 @@ local function buildBrInto(parent, lab, done, y0)
       local o = opts[i]
       cells[i] = btn(key .. '_' .. tostring(o.val), o.cn, x + BTN_X + (i - 1) * (bw + 10), y, bw, ROW_H,
         function()
+          if getv() == o.val then return end
           setv(o.val)
           commit()
           repaint()
         end, 19)
     end
-    repaint()
-    addRefresher(repaint)
-    return repaint
+    refreshers[#refreshers + 1] = repaint
   end
 
-  -- 加减行：标签 + [-] 数值 [+]；范围由 rangefn() 现算（换图时上限会变）。
-  -- rangefn() 必须同时返回 (下界, 上界)，减号用第一个、加号用第二个。
-  local function stepRow(key, x, y, label, getv, setv, rangefn)
-    mkLabel(parent, label, x, y + 20, LBL_W, 36, 19, C_DIM, LUI.Alignment.Left)
-    local num = mkLabel(parent, '', x + BTN_X + 160, y + 16, 240, 44, 26, C_TXT, LUI.Alignment.Center)
-    local lastV, drawn = nil, false
-    local function repaint()
-      local v = getv()
-      if drawn and v == lastV then return end
-      drawn, lastV = true, v
-      num:setText(tostring(v))
-    end
-    btn(key .. '_minus', '-', x + BTN_X, y, 150, ROW_H, function()
-      local lo = rangefn()
-      setv(math.max(lo, getv() - 1))
-      commit()
-      repaint()
-    end, 28)
-    btn(key .. '_plus', '+', x + BTN_X + 410, y, 150, ROW_H, function()
-      local _, hi = rangefn()
-      setv(math.min(hi, getv() + 1))
-      commit()
-      repaint()
-    end, 28)
-    repaint()
-    addRefresher(repaint)
-    return repaint
-  end
-
-  -- 换图：先夹人数（新图上限可能更小），再让所有行重画。
-  local function setMap(ref)
-    lab.brMap = ref
-    local cap = capNow()
-    lab.brBotsAlly = partBrClamp(lab.brBotsAlly, 0, cap - 1)
-    lab.brBotsEnemy = partBrClamp(lab.brBotsEnemy, 1, cap)
-    if lab.brBotsAlly + lab.brBotsEnemy > cap then
-      lab.brBotsEnemy = math.max(1, cap - lab.brBotsAlly)
-    end
-    -- 不在这里 commit：pickRow 的 handler 在 setv() 之后统一 commit 一次；
-    -- 两处都 commit 会让 done() 被调两次（落盘跟着跑两遍）。
-  end
-
-  -- ---- 左列：难度 / 我方人机 / 敌方人机 / 玩法 ----
   local y = Y0
   pickRow('brdiff', X_L, y, '人机难度', {
     { val = 0, cn = '新兵' }, { val = 1, cn = '普通' },
     { val = 2, cn = '老兵' }, { val = 3, cn = '战神' },
   }, function() return lab.brDifficulty end, function(v) lab.brDifficulty = partBrClamp(v, 0, 3) end)
   y = y + STEP
-  stepRow('brally', X_L, y, '我方人机', function() return lab.brBotsAlly end, function(v)
-    lab.brBotsAlly = partBrClamp(v, 0, capNow() - 1)
-  end, function() return 0, capNow() - 1 end)
-  y = y + STEP
-  stepRow('brenemy', X_L, y, '敌方人机', function() return lab.brBotsEnemy end, function(v)
-    lab.brBotsEnemy = partBrClamp(v, 1, capNow())
-  end, function() return 1, capNow() end)
-  y = y + STEP
   pickRow('brmap', X_L, y, '玩法 / 地图', {
     { val = 'mp_mgl_escape4', cn = '重生岛' }, { val = 'mp_mgl_verdansk', cn = '佛丹斯科' },
-  }, function() return lab.brMap end, setMap)
-
-  local yLeftEnd = y + ROW_H + 12
-  local sumLbl = mkLabel(parent, '', X_L, yLeftEnd, LBL_W + BTN_A, 34, 18, C_HINT, LUI.Alignment.Left)
+  }, function() return lab.brMap end, function(v) lab.brMap = v end)
+  mkLabel(parent, '总人数包含真人，开局时自动用人机补足空位。',
+    X_L, y + STEP, LBL_W + BTN_A, 34, 18, C_HINT, LUI.Alignment.Left)
 
   -- ---- 右列：重生方式 / 进场动画 / 物资表 / 空投频率 / 安全区收缩 ----
   local yr = Y0
@@ -297,23 +215,15 @@ local function buildBrInto(parent, lab, done, y0)
   }, function() return lab.brCircle end, function(v) lab.brCircle = v end)
 
   local yRightEnd = yr + ROW_H + 12
-  mkLabel(parent, '空投频率 / 安全区收缩：引擎侧暂无写入点，先存值（见 M.brWritePlan 的 hypothesis 两项）。',
+  mkLabel(parent, '空投频率和安全区收缩只保存设置，暂不影响对局。',
     X_R, yRightEnd, LBL_W + BTN_A, 30, 16, C_HINT, LUI.Alignment.Left)
 
   -- 中缝：一条竖线，把两列分开（纯装饰，不参与点击）。
   mkTile(parent, 135, Y0 - 4, 2, 5 * STEP + 8, C_OFF, 0.45)
 
   -- ---- 外部刷新入口（页面切回来 / 别的子页改了人数时调一次） ----
-  local sumA, sumE, sumMap, sumCap
   local function refresh()
     for i = 1, #refreshers do refreshers[i]() end
-    local cap = capNow()
-    local m = mapInfo(lab.brMap)
-    if sumA ~= lab.brBotsAlly or sumE ~= lab.brBotsEnemy or sumMap ~= lab.brMap or sumCap ~= cap then
-      sumA, sumE, sumMap, sumCap = lab.brBotsAlly, lab.brBotsEnemy, lab.brMap, cap
-      sumLbl:setText('本图 ' .. (m and m.cn or '?') .. '：合计 ' .. (lab.brBotsAlly + lab.brBotsEnemy) ..
-        ' 人机（上限 ' .. cap .. '），子模式串 ' .. (m and m.sub or '?'))
-    end
   end
   refresh()
   return refresh

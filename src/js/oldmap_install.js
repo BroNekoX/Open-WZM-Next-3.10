@@ -506,16 +506,13 @@ st.phase='hooked';
         /* A valid saved catalog is enough to install/remove. Refreshing it inline on every click used to
            block the single Frida JS thread on up to six mirror requests (25 s each), freezing the pump:
            the UI looked stuck at 'preparing'. Only an absent/invalid cache needs the network here. */
-        var cached=false;
-        if(!local){var cj=readJSON(f);cached=!!(cj&&Array.isArray(cj.maps)&&cj.maps.length);}
-        var err='';
-        if(!local&&!cached){
-         err=httpGetAny(labOmUrls('oldmaps.json'),f);
-         if(err&&!exists(f))throw Error(err);
-         if(err)log('wzm-oldmap',{msg:'index download failed, using the cached list',error:String(err).slice(0,80)});
+        var j=readJSON(f);
+        if(!local&&(!j||!Array.isArray(j.maps)||!j.maps.length)){
+         var err=httpGetAny(labOmUrls('oldmaps.json'),f);
+         if(err)throw Error(err);
+         j=readJSON(f);
         }
         OMI.local=local;
-        var j=readJSON(f);
         if(!j||!Array.isArray(j.maps))throw Error('bad oldmaps.json');
         /* Newer catalogs separate maps2. Keep only records with a real map fastfile: omni clips and BO6 guns are not maps. */
         var all=j.maps.concat(Array.isArray(j.maps2)?j.maps2:[]),maps=[];
@@ -524,6 +521,10 @@ st.phase='hooked';
          if(mm&&typeof mm.ref==='string'&&Array.isArray(mm.files)&&mm.files.indexOf(mm.ref+'.ff')>=0&&typeof mm.pack==='string'&&/^[\w.-]+\.bin$/.test(mm.pack))maps.push(mm);
         }
         if(!maps.length)throw Error('empty map list');
+        /* 旧缓存和上游清单可能只有两张图。仅补缺项，不覆盖服务器的新配方或手工测试目录。 */
+        if(!local)(/*__MAPS2__*/[]).forEach(function(m){
+         if(!maps.some(function(x){return x.ref===m.ref;}))maps.push(m);
+        });
         j.maps=maps;
         OMI.index=j;omClrErr();
         log('wzm-oldmap',{msg:'map list',maps:j.maps.map(function(m){return m.ref+(omInstalled(m)?' (installed)':'');})});

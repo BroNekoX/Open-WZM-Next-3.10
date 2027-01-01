@@ -4,6 +4,8 @@ local MAP_PACK_NAMES={mp_mgl_catedral='教堂',mp_mgl_luxury='酒店',mp_scrapya
                       mp_mgl_favela_alt='像素贫民窟',mp_mgl_nuketown='核弹小镇'}
 -- Converted maps that run on another engine map. Nuketown has no Grind banks; foreign runs it as Hardhat area 201.
 local MAP_PACK_DEFS={
+ -- static: Recomp 202701010023 defaultLua:599 excludes HQ here; its loading never completes.
+ mp_shoothouse2_mobile={nomodes={hq=true}},
  mp_mgl_nuketown={name='核弹小镇',map='mp_mgl_hardhat',locale=201,nomodes={grind=true}},
 }
 -- 「还没有见过任何一份 found」的哨兵。found 为 nil 时 nil==nil 会被当成「没变」，
@@ -337,22 +339,24 @@ lab.setMatchPerspective=function(thirdPerson)
 end
 if lab.squadSize~=2 and lab.squadSize~=3 and lab.squadSize~=4 then lab.squadSize=2 end
 local squadNames={[2]='双人',[3]='三人',[4]='四人'}
--- 老外 defaultLua:601-602：每张图的 BR 人机上限 / 大厅上限（含主机）。
--- 佛丹斯科停在 31 人机（32 人大厅）：老外注释记录 >~32 人起图时 GSC 子变量池耗尽 -> DEV ERROR 5225。
--- 我们这边玩家页面给的是「总人数（含自己）」，所以上限按大厅人数夹，人机数 = 总人数 - 1。
--- Rebirth 的固定投放白名单只有 16/24/32/48/64/120；50 会让 lab310FixedSquads.reset
--- 整段静默 return、config[0]=0，人机就不跳伞了。所以上限用 48，不用老外的 50。
-rawset(_G,'ProjectWZMBRBots',{mp_mgl_verdansk=31,mp_mgl_escape4=48})
-rawset(_G,'ProjectWZMBRLobby',{mp_mgl_verdansk=32,mp_mgl_escape4=48})
+-- 人数包含房主。扩展档在冷启动建立脚本页表前生效，开局入口核对实际容量。
+rawset(_G,'ProjectWZMBRBots',{mp_mgl_verdansk=95,mp_mgl_escape4=48})
+rawset(_G,'ProjectWZMBRLobby',{mp_mgl_verdansk=96,mp_mgl_escape4=48})
 -- 老外 defaultLua:604：BR 子模式（Resurgence）在每个图上对应的字符串 dvar 值。
 rawset(_G,'ProjectWZMBRResurgence',{mp_mgl_escape4='resurgence_mgl',mp_mgl_verdansk='resurgence_mgl'})
 local brMaps={{ref='mp_mgl_escape4',name='重生岛'},{ref='mp_mgl_verdansk',name='佛丹斯科'}}
 lab.brMaps=brMaps
 local defaultBRCounts={mp_mgl_escape4=48,mp_mgl_verdansk=32}
 lab.brCounts=lab.brCounts or {}
-lab.selectedBRCount=function()
- return lab.brCounts[lab.selectedMap] or defaultBRCounts[lab.selectedMap]
+local supportedBRCounts={[16]=true,[24]=true,[32]=true,[48]=true,[64]=true,[96]=true}
+lab.brCountForMap=function(ref,total)
+ local limit=ProjectWZMBRLobby[ref]
+ if not limit then return nil end
+ total=tonumber(total or lab.brCounts[ref])
+ if supportedBRCounts[total] and total<=limit then return total end
+ return defaultBRCounts[ref]
 end
+lab.selectedBRCount=function() return lab.brCountForMap(lab.selectedMap) end
 local function isMP()for _,m in ipairs(ProjectWZMMPMaps)do if m.ref==lab.selectedMap then return true end end return false end
 local function refresh()
  local name=lab.selectedMap
@@ -811,35 +815,7 @@ do
  end
  Lab.tick.add('loading-cover',coverTick)
 end
--- Upstream 202612242334 [brshop]: the touch buy station asks tab 0 only; empty -> retry with every tab.
-do
- local function brShopTick()
-  local K,A=rawget(_G,'BR_MOBILE_ARMORY_KIOSK'),rawget(_G,'BR_ARMORY_KIOSK')
-  -- otherwzm 202612251347 defaultLua [brshop]: touch shop compares its open value with FIRE_SALE,
-  -- but ordinary shops open at REGULAR(1), shared FIRE_SALE is the bit mask 2. Give only the touch
-  -- table a private copy with the real paid mask 6; actual fire sales remain visible.
-  local V=type(K)=='table' and type(A)=='table' and rawget(K,'OPEN_MENU_VALUE')
-  if type(V)=='table' and V==rawget(A,'OPEN_MENU_VALUE') and V.FIRE_SALE==2 and V.REGULAR==1 then
-   local c={} for k,v in pairs(V) do c[k]=v end
-   c.FIRE_SALE=6 K.OPEN_MENU_VALUE=c
-  end
-  if type(K)=='table' and type(K.GetKioskItemsListOrdered)=='function' and not rawget(K,'wzmShopWrapped') then
-   local orig=K.GetKioskItemsListOrdered
-   K.wzmShopWrapped=true
-   K.GetKioskItemsListOrdered=function(c,opts,...)
-    local r=orig(c,opts,...)
-    if type(opts)=='table' and not opts.includeAllTabs and type(r)=='table' and #r==0 then
-     opts.includeAllTabs=true
-     local ok,all=pcall(orig,c,opts,...)
-     opts.includeAllTabs=false
-     if ok and type(all)=='table' then return all end
-    end
-    return r
-   end
-  end
- end
- Lab.tick.add('br-shop',brShopTick)
-end
+Lab.tick.add('br-shop',Lab.brShopTick)
 do local unused=(function()
 local lab=ProjectWZMLocalCustomization
 if not lab or not lab.mapChoiceButton then return "waiting-map-picker" end
@@ -914,8 +890,7 @@ local function assignBrBots(total)
  -- 这里会变成"调用数字"，把整个开局流程打断（d44 就是这样变成 0 人机的）。
  total=tonumber(total) or 48
  if total<2 then total=2 elseif total>128 then total=128 end
- local bots=total-1
- -- 老外 defaultLua:601：每张图的人机上限（佛丹斯科 31 / 重生岛 48）。页面/存档给大了就夹回来。
+ local bots=math.max(0,total-(state.brHumans or 1))
  local cap=(rawget(_G,'ProjectWZMBRBots') or {})[state.map]
  if cap and bots>cap then bots=cap end
  local setCount=n(Lobby,"e91bda4a0c29fab")
@@ -927,9 +902,8 @@ local function assignBrBots(total)
   setCount(Lobby.BotTeams.Enemy,0)
   setCount(Lobby.BotTeams.FFA,bots)
   n(Lobby,"398f97ff7edb8b4")(Lobby.BotTeams.FFA,skill)
-  -- 保持原来的主机人数写入：这个 dvar 是 bool，写数字等价于置位，
-  -- 但它确实是本地私人大厅能起来的一环，先不动。
-  n(Dvar,"2414681ecab880f")("#x3818c699a5caaee4f",bots+1)
+  -- 与 create 写入同一总人数，LAN 真人不能再被当作人机补位。
+  n(Dvar,"2414681ecab880f")("#x3818c699a5caaee4f",total)
  end)
  state.brPlan={bots=bots,skill=skill,ok=ok}
  return "brbots:"..bots.."/"..skill

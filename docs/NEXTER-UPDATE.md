@@ -10,7 +10,7 @@
 
 ## 版本和构建
 
-唯一版本文件为 `src/version.txt`，格式 `70003(v7.0.0-beta3)`。数字版本与安卓包的 versionCode 相互独立。`vX.Y.Z-betaN` 自动计算 `X × 10000 + Y × 1000 + Z × 100 + N`，Y 和 Z 各一位，N 为 1–99。其他命名须在正式打包时同时给出 `--code`。新版本号必须递增。页面模板的唯一占位符在构建时渲染，关于页和加载页右下角读同一个标记。不要改生成物或手动替换模板里的数字。
+唯一版本文件为 `src/version.txt`，格式 `71010(v7.1.0)`。数字版本与安卓包的 versionCode 相互独立。`vX.Y.Z-betaN` 自动计算 `X × 10000 + Y × 1000 + Z × 100 + N`，Y 和 Z 各一位，N 为 1–99。其他命名须在正式打包时同时给出 `--code`。新版本号必须递增。页面模板的唯一占位符在构建时渲染，关于页和加载页右下角读同一个标记。不要改生成物或手动替换模板里的数字。
 
 在完整开发工作区根目录执行。公开仓库只提供项目源码和增量，不包含游戏基线、SDK、私有签名材料或完整 APK。
 
@@ -23,7 +23,7 @@ python tools/pack.py --splits-only --stage-nexter   # 为当前编号制作本�
 以下仅为**下一次明确要求发布新版本**时的例子，不要在日常开发执行：
 
 ```powershell
-python tools/pack.py v7.0.0-beta4 --release         # 自动 70004，输出完整包并暂存增量
+python tools/pack.py v7.1.1 --release --code 71100  # 示例：正式版显式编号，输出完整包并暂存增量
 # 审核 ref/openwzm/Open-WZM-Next-3.10 的 git status、源码差异和新增文件后：
 python tools/pack.py --push-nexter                  # 检查并推送已暂存版本，不重新打包
 ```
@@ -41,3 +41,7 @@ Nexter 逐块写入 `PackageInstaller` 的继承会话，仅替换 `base.apk` �
 ## 外部文件
 
 Shizuku 可用无线调试、USB ADB 或 root 模式启动，Nexter 不自行请求 su。授权后点击首页「刷新」。仅支持主用户，只操作所选 WZM 的 `Android/data/<包名>/files` 内指定目录和文件，不访问游戏内部数据。键位和设置备份按包名隔离，保存在 Nexter 私有目录。键位收集带布局标记的账号目录，恢复只覆盖仍存在的原路径。清理、备份、恢复前请完全退出游戏。
+
+## Recomp 独立通道
+
+`updates/nexter/foreign/version.json` 与 Next 使用相同的签名协议。Recomp 使用 `71010(v7.1.0-recomp.202701010023-otherwzm)` 形式标明内嵌构建号。Nexter 以已安装分包为准，不再读写 `wzm_nexter.json` 或 `wzm_bundle.json`。切换与恢复均由系统安装器确认，无需 Shizuku。详见 [切换](FOREIGN-MODE.md) 和 [同步](FOREIGN-SYNC.md)。

@@ -178,10 +178,13 @@ def stage(splits, repo):
 
 
 def public_sources():
-    files = ['src/version.txt', 'src/web/index.html', 'src/web/offline.js', 'src/harness/patches.json',
-             'docs/NEXTER-UPDATE.md', 'tools/game_version.py', 'tools/nexter.py', 'tools/pack.py',
+    files = ['src/version.txt', 'src/web/index.html', 'src/web/offline.js', 'src/web/foreign_loader.html',
+             'src/harness/patches.json', 'docs/NEXTER-UPDATE.md', 'docs/FOREIGN-MODE.md',
+             'tools/game_version.py', 'tools/nexter.py', 'tools/pack.py', 'tools/foreign_variant.py',
+             'tools/sync_foreign.py', 'tools/foreign_zh.py', 'docs/FOREIGN-SYNC.md',
              'tools/clean_base.py', 'tools/paths.py', 'tools/harness_patches.py',
-             'tests/python/test_game_version.py', 'tests/python/test_startup_package.py']
+             'tests/python/test_game_version.py', 'tests/python/test_startup_package.py',
+             'tests/python/test_foreign_variant.py']
     for pattern in ('src/js/*.js', 'src/lua/*.lua', 'src/native/cmodule/*.c'):
         files.extend(sorted(p.as_posix() for p in Path('.').glob(pattern)))
     return files
@@ -226,6 +229,46 @@ def verify_staged(repo, splits):
     return manifest
 
 
+def verify_foreign_staged(repo, splits):
+    root = repo / CHANNEL / 'foreign'
+    manifest_path = root / 'version.json'
+    if not manifest_path.exists():
+        return []
+    manifest = json.loads(manifest_path.read_text('utf8'))
+    if manifest.get('schema') != 1 or manifest.get('package') != GAME:
+        raise ValueError('老外版本清单格式或包名不正确')
+    import foreign_variant as variant
+    code, _ = game_version.current()
+    bundle = variant.adapt_bundle(variant.load_bundle(root / 'source.json'))
+    if manifest['version'] != variant.variant_label(bundle['build']):
+        raise ValueError('Recomp 增量与当前 Next / bundle 不一致，请重新生成')
+    serialization.load_der_public_key(base64.b64decode(PIN)).verify(
+        base64.b64decode(manifest['signature'], validate=True), canonical(manifest), ec.ECDSA(hashes.SHA256()))
+    folder = root / str(code)
+    with tempfile.TemporaryDirectory(dir=paths.TMP) as work:
+        for part in ('base', 'arm'):
+            patch = folder / (part + '.nx')
+            if not patch.is_file() or patch.stat().st_size != manifest[part]['download'] or digest(patch) != manifest[part]['patch']:
+                raise ValueError('老外增量缺失或大小不一致：' + part)
+            rebuilt = Path(work) / (part + '.apk')
+            reconstruct(splits / (part + '.apk'), patch, rebuilt)
+            if rebuilt.stat().st_size != manifest[part]['size'] or digest(rebuilt) != manifest[part]['sha256']:
+                raise ValueError('老外增量无法从当前 Next 分包重建：' + part)
+            with zipfile.ZipFile(rebuilt) as z:
+                if part == 'base':
+                    if z.read('assets/bootstrap/index.html') != variant.loader_page(manifest['version']):
+                        raise ValueError('Recomp 启动标记与清单不一致')
+                elif z.read(rh.ARM_ENTRY).decode('utf8') != variant.foreign_harness(variant.C.baseline_harness(), bundle):
+                    raise ValueError('Recomp 内嵌脚本与镜像不一致')
+            restored = Path(work) / ('restored-' + part + '.apk')
+            reconstruct(rebuilt, root.parent / str(code) / (part + '.nx'), restored)
+            if digest(restored) != digest(splits / (part + '.apk')):
+                raise ValueError('无法还原 Next：' + part)
+    files = [manifest_path, root / 'source.json', root / 'source' / f"wzm_bundle_{bundle['build']}.json",
+             folder / 'base.nx', folder / 'arm.nx', root / 'AGENTS.md']
+    return [p.relative_to(repo).as_posix() for p in files if p.is_file()]
+
+
 def push(repo):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
@@ -234,8 +277,9 @@ def push(repo):
             'https://github.com/BroNekoX/Open-WZM-Next-3.10'):
         raise ValueError('请核对公开仓库 origin/main')
     m = verify_staged(repo, Path(paths.SPLITS))
+    foreign_files = verify_foreign_staged(repo, Path(paths.SPLITS))
     folder = CHANNEL + '/' + m['version'].split('(')[0]
-    files = [CHANNEL+'/version.json', folder+'/base.nx', folder+'/arm.nx', *public_sources()]
+    files = [CHANNEL+'/version.json', folder+'/base.nx', folder+'/arm.nx', *public_sources(), *foreign_files]
     for old in ['updates/version.json', 'updates/v6.10.0/dev_body.lua', 'updates/v6.10.0/dev_page.lua', 'version.txt']:
         if git('ls-files','--',old) and not (repo / old).exists():
             files.append(old)

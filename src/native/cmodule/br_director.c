@@ -36,7 +36,7 @@ typedef int (*circle_fn)(void *cg, u64 a, u64 b, float *out);
 #define EVN 128
 /* static: lab310FixedSquads allocates 120 client rows. The following words are team slots. */
 #define MAXC 120
-typedef struct { int dead, deployed, prev_pm, deploy_t, drop_wait, stage_t, next_t, mode, mode_until, last_move_t, upgraded, stg, stg_t, jumped, skill_t;
+typedef struct { int dead, deployed, prev_pm, deploy_t, drop_wait, stage_t, rival, next_t, mode, mode_until, last_move_t, upgraded, stg, stg_t, jumped, skill_t;
                  float last[3], goal[3]; } BrBot;
 /* [humanbots] per-bot state of the human-like layer on the bot's user command (hb_* below) */
 typedef struct { int t, fire_t, fire_start, nofire_t, sprint_t, next_jump, next_crouch, crouch_until, slide_t, cal_bit, cal_t, cal_f0, cal_f1;
@@ -149,10 +149,11 @@ static int brd_nodes_live(int now) {
 static int brd_node_step(int n) { return n > BRD_NODE_SCAN_MAX ? (n + BRD_NODE_SCAN_MAX - 1) / BRD_NODE_SCAN_MAX : 1; }
 static float *brd_node(u64 a, int i) { return (float *)(a + (u64)i * 0xc8 + 0x20); }
 static float brd_d2(const float *a, const float *b) { float dx = a[0] - b[0], dy = a[1] - b[1]; return dx * dx + dy * dy; }
-static int brd_nearest(const float *p, float *d2out) {
-    int n; u64 a = brd_nodes(&n); int best = -1, st = brd_node_step(n); float bd = 3.4e38f;
+/* A nearest-node index belongs only to the array and count used by this decision. */
+static int brd_nearest(u64 a, int n, const float *p) {
+    int best = -1, st = brd_node_step(n); float bd = 3.4e38f;
     for (int i = 0; i < n; i += st) { float d = brd_d2(brd_node(a, i), p); if (d < bd) { bd = d; best = i; } }
-    if (d2out) *d2out = bd; return best;
+    return best;
 }
 /* ---- safe circle: the next one (B) when known, else the closing one (A) ---- */
 static int brd_circle(float *cx, float *cy, float *r) {
@@ -162,11 +163,10 @@ static int brd_circle(float *cx, float *cy, float *r) {
     if (ra > 100.f && ra < 200000.f) { *cx = S.brc_c[0]; *cy = S.brc_c[1]; *r = ra; return 1; }
     return 0;
 }
-static int brd_inside(const float *p, float margin) {
-    float cx, cy, r; if (!brd_circle(&cx, &cy, &r)) return 1;
-    float dx = p[0] - cx, dy = p[1] - cy, rr = r * margin; return dx * dx + dy * dy <= rr * rr;
+static int brd_inside(const float *p, float cx, float cy, float r2) {
+    float dx = p[0] - cx, dy = p[1] - cy;
+    return dx * dx + dy * dy <= r2;
 }
-/* main thread (the Lua bridge tick), only while a match runs (gate from the JS: brd_srv moved in the last 2 s) */
 void brd_circle_tick(int gate) {
     if (S.box_n && S.box_n != S.box_logged) { S.box_logged = S.box_n; evt(6, S.box_n, (int)S.box_v[0], (int)S.box_v[3], (int)S.box_v[1], (int)S.box_v[4], (int)S.box_v[2], (int)S.box_v[5], 0); }
     if (!config[0] || !gate) { S.brc_valid = 0; return; }
@@ -256,9 +256,9 @@ static int brd_alive(int i, u64 *psout) {
 }
 /* the staging area (pre-match / Resurgence respawn holding spot): outside the path nodes' box by 2000, or under its
  * lowest node by 800 (Rebirth's is at sea, x -13000..-14000, z -1400..-1700) */
-static int brd_staging(const float *p) {
+static int brd_staging_at(u64 a, int n, const float *p) {
     float *bb = S.bb;
-    int n; u64 a = brd_nodes(&n); if (!a) return 1;
+    if (!a) return 1;
     if (a != S.ka || n != S.kn) {
         float b0[6] = { 3.4e38f, 3.4e38f, 3.4e38f, -3.4e38f, -3.4e38f, -3.4e38f };
         for (int i = 0; i < n; i++) { float *q = brd_node(a, i); if (q[0] == 0.f && q[1] == 0.f) continue;
@@ -267,6 +267,19 @@ static int brd_staging(const float *p) {
     }                                                                                                       /* the caller may hold brd_mx */
     float m = 2000.f;
     return p[0] < bb[0] - m || p[0] > bb[3] + m || p[1] < bb[1] - m || p[1] > bb[4] + m || p[2] < bb[2] - 800.f;
+}
+static int brd_staging(const float *p) {
+    int n; u64 a = brd_nodes(&n);
+    return brd_staging_at(a, n, p);
+}
+/* A point above the arena can be closer in XY than the other fighter. Keep pursuit
+ * within one vertical band, never treating a map node or a downed player as a rival. */
+static float *brd_arena_enemy(int j, unsigned team, const float *pos, u64 a, int n) {
+    u64 ps;
+    if (!brd_alive(j, &ps) || U8(ps + 0x8824) || U8(ps + 0x7bfc) == team) return 0;
+    float *q = (float *)(ps + 0x40), dz = q[2] - pos[2];
+    if (!(dz >= -64.f && dz <= 64.f && brd_d2(q, pos) < 3500.f * 3500.f)) return 0;
+    return brd_staging_at(a, n, q) ? q : 0;
 }
 /* [goalq] queue a goal (kind 0) or a clear (kind 1) for client id; 1 = queued. Takes brd_mx: the callers run on the
  * engine's worker threads, brd_goals_enter on the server thread. That is the hard constraint of this block: nobody but
@@ -542,7 +555,9 @@ void brd_on_enter(GumInvocationContext *ic) {
     b->prev_pm = pm;
     if (pm != 0) return;
     if (U8(ps + 0x8824)) return;   /* downed */
-    if (prev == 1) {   /* left the plane */
+    /* The first live position after a death must not use a cached map/arena classification. */
+    if (b->dead) { b->stg = brd_staging(pos); b->stg_t = now; }
+    if (prev == 1 && !(b->dead && b->stg)) {   /* left the plane */
         if (S.last_eject < now) S.last_eject = now;
         if (!b->jumped && !bot) {
             u64 a = 0; int na = 0, k = -1, offmap = 0; float q[3];
@@ -583,39 +598,46 @@ void brd_on_enter(GumInvocationContext *ic) {
         /* Path nodes describe the map, not the holding arena. Map goals and their 30 s teleport timer stay off here.
          * A dead bot that becomes alive in this area is a Gulag contender: drive it with the same queued enemy goal
          * (type 4) as the map hunt. The job is refreshed while it moves and cleared when it returns to the map. */
-        b->last_move_t = now; for (int j = 0; j < 3; j++) b->last[j] = pos[j];
+        b->last_move_t = now;
         if (!bot || (!b->dead && !b->stage_t)) {
+            b->dead = 0;
             if (b->mode) { brd_clear(id); b->mode = 0; b->next_t = now + 500 + (id & 15) * 25; }
             b->stage_t = 0; return;
         }
         if (!b->stage_t) {
-            b->stage_t = now ? now : 1; b->dead = 0;
+            b->stage_t = now ? now : 1; b->dead = 0; b->rival = -1;
             if (b->mode) { brd_clear(id); b->mode = 0; }
             b->next_t = now + 800 + (id & 15) * 25;
             return;
         }
-        if (b->mode) {
-            if (now < b->mode_until) return;
-            brd_clear(id); b->mode = 0;
-        }
         if (now < b->next_t) return;
         b->next_t = now + 1000 + (id & 15) * 25;
-        float best = 3500.f * 3500.f; int k = -1; unsigned team = U8(ps + 0x7bfc);
-        for (int j = 0; j < mc; j++) {
-            u64 p2; if (j == id || !brd_alive(j, &p2)) continue;
-            if (U8(p2 + 0x7bfc) == team) continue;
-            float *q = (float *)(p2 + 0x40); float d = brd_d2(q, pos);
-            if (d < best && brd_staging(q)) { best = d; k = j; }
+        int n; u64 a = brd_nodes(&n);
+        unsigned team = U8(ps + 0x7bfc);
+        int k = b->rival;
+        float *target = a && k >= 0 && k < mc ? brd_arena_enemy(k, team, pos, a, n) : 0;
+        if (target && b->mode && brd_d2(target, b->goal) < 48.f * 48.f &&
+            (now < b->mode_until || brd_d2(target, pos) <= 96.f * 96.f)) return;
+        if (!target && a) {
+            float best = 3500.f * 3500.f;
+            for (int j = 0; j < mc; j++) {
+                if (j == id || j == b->rival) continue;
+                float *q = brd_arena_enemy(j, team, pos, a, n); if (!q) continue;
+                float d = brd_d2(q, pos);
+                if (d < best) { best = d; k = j; target = q; }
+            }
         }
-        if (k >= 0) {
-            u64 p2; if (!brd_alive(k, &p2)) return;
-            float *q = (float *)(p2 + 0x40); for (int j = 0; j < 3; j++) b->goal[j] = q[j];
-            if (brd_goal(id, b->goal, 96.f, 4, 0)) { b->mode = 2; b->mode_until = now + 1000; }
-        }
+        if (b->mode) { brd_clear(id); b->mode = 0; }
+        b->rival = target ? k : -1;
+        if (!target) return;
+        for (int j = 0; j < 3; j++) b->goal[j] = target[j];
+        if (brd_goal(id, b->goal, 96.f, 4, 0)) { b->mode = 2; b->mode_until = now + 4000; }
         return;
     }
+    b->dead = 0;
     if (b->stage_t) {
-        brd_clear(id); b->mode = 0; b->stage_t = 0;
+        if (b->mode) brd_clear(id);
+        b->mode = 0; b->stage_t = 0; b->rival = -1;
         b->next_t = now + 500 + (id & 15) * 25;
     }
     if (!b->deployed) { b->deployed = 1; b->deploy_t = now ? now : 1; S.spot[id][0] = S.spot[id][1] = S.spot[id][2] = 0; config[16 + id * 8] = 3; }
@@ -635,6 +657,11 @@ void brd_on_enter(GumInvocationContext *ic) {
     if (!bot || now < b->next_t) return;
     b->next_t = now + 2500;
     u64 bs = botp; if (!bs) return;
+    /* One circle and one node snapshot per decision, not per candidate. */
+    float cx = 0.f, cy = 0.f, r = 0.f;
+    int haveC = brd_circle(&cx, &cy, &r);
+    float safe = r * 0.9f; safe *= safe;
+    int n; u64 a = brd_nodes(&n); int st = brd_node_step(n);
     /* stuck: no progress for 30 s although the goal is away -> a random node 600..3000 away (out of the humans' sight) */
     if (brd_d2(pos, b->last) > 120.f * 120.f) { b->last_move_t = now; for (int j = 0; j < 3; j++) b->last[j] = pos[j]; }
     float *g = (float *)(bs + 0x2a0); int gtype = I32(bs + 0x2d4);
@@ -643,19 +670,17 @@ void brd_on_enter(GumInvocationContext *ic) {
         for (int j = 0; j < mc && !seen; j++) { u64 hp2; if (j == id || brd_is_bot(j) || !brd_alive(j, &hp2)) continue;
             if (brd_d2((float *)(hp2 + 0x40), pos) < 3000.f * 3000.f) seen = 1; }
         if (!seen) {
-            int n; u64 a = brd_nodes(&n); int k = -1, nc = 0, st = brd_node_step(n); int cand[512];
-            for (int i = 0; i < n && nc < 512; i += st) { float *q = brd_node(a, i); float d = brd_d2(q, pos); if (d > 600.f * 600.f && d < 3000.f * 3000.f && brd_inside(q, 0.9f)) cand[nc++] = i; }
+            int k = -1, nc = 0; int cand[512];
+            for (int i = 0; i < n && nc < 512; i += st) { float *q = brd_node(a, i); float d = brd_d2(q, pos); if (d > 600.f * 600.f && d < 3000.f * 3000.f && (!haveC || brd_inside(q, cx, cy, safe))) cand[nc++] = i; }
             if (nc) k = cand[brd_rand() % nc];
             if (k >= 0) { float *q = brd_node(a, k); float p[3] = { q[0], q[1], q[2] + 40.f }, ang[3] = { 0, 0, 0 };
                 brd_teleport(ent, p, ang); b->last_move_t = now; for (int j = 0; j < 3; j++) b->last[j] = p[j];
                 evt(4, id, (int)pos[0], (int)pos[1], (int)pos[2], k, 0, 0, 0); }
         }
     }
-    float cx, cy, r; int haveC = brd_circle(&cx, &cy, &r);
-    int n; u64 a = brd_nodes(&n);
-    if (haveC && !brd_inside(pos, 0.9f)) {   /* outside the next circle: the nearest node inside it */
-        float best = 3.4e38f; int k = -1, st = brd_node_step(n);
-        for (int i = 0; i < n; i += st) { float *q = brd_node(a, i); if (!brd_inside(q, 0.6f)) continue; float d = brd_d2(q, pos); if (d < best) { best = d; k = i; } }
+    if (haveC && !brd_inside(pos, cx, cy, safe)) {   /* outside the next circle: the nearest node inside it */
+        float best = 3.4e38f; int k = -1; float inner = r * 0.6f; inner *= inner;
+        for (int i = 0; i < n; i += st) { float *q = brd_node(a, i); if (!brd_inside(q, cx, cy, inner)) continue; float d = brd_d2(q, pos); if (d < best) { best = d; k = i; } }
         if (k >= 0 && (b->mode != 1 || brd_d2(brd_node(a, k), b->goal) > 1.f)) {
             float *q = brd_node(a, k); for (int j = 0; j < 3; j++) b->goal[j] = q[j];
             int ok = brd_goal(id, b->goal, 256.f, 5, 0); b->mode = ok ? 1 : 0;
@@ -673,20 +698,20 @@ void brd_on_enter(GumInvocationContext *ic) {
         for (int j = 0; j < mc; j++) { u64 p2; if (j == id || !brd_alive(j, &p2)) continue;
             if (U8(p2 + 0x7bfc) == team) continue;
             float *q = (float *)(p2 + 0x40); float d = brd_d2(q, pos);
-            if (d < best && brd_inside(q, 0.9f) && !brd_staging(q)) { best = d; k = j; } }
+            if (d < best && (!haveC || brd_inside(q, cx, cy, safe)) && !brd_staging_at(a, n, q)) { best = d; k = j; } }
         if (k >= 0) {
             u64 p2; if (!brd_alive(k, &p2)) return;
-            float *q = (float *)(p2 + 0x40); int kn = brd_nearest(q, 0);
+            float *q = (float *)(p2 + 0x40); int kn = brd_nearest(a, n, q);
             float *t = (kn >= 0 && brd_d2(brd_node(a, kn), q) < 800.f * 800.f) ? brd_node(a, kn) : q;
             for (int j = 0; j < 3; j++) b->goal[j] = t[j];
             if (brd_goal(id, b->goal, 300.f, 4, 0)) { b->mode = 2; b->mode_until = now + 25000; evt(2, id, k, (int)best, 0, 0, 0, 0, 0); }
             return;
         }
     }
-    if (gtype <= 1 && haveC && (gtype == 0 || !brd_inside(g, 0.9f))) {   /* the game's goal is outside the circle (or none): roam inside */
-        int cand2[512]; int nc = 0, st = brd_node_step(n);
-        for (int i = 0; i < n && nc < 512; i += st) { float *q = brd_node(a, i); if (brd_inside(q, 0.8f) && brd_d2(q, pos) < 4000.f * 4000.f) cand2[nc++] = i; }
-        if (!nc) for (int i = 0; i < n && nc < 512; i += st) if (brd_inside(brd_node(a, i), 0.8f)) cand2[nc++] = i;
+    if (gtype <= 1 && haveC && (gtype == 0 || !brd_inside(g, cx, cy, safe))) {   /* the game's goal is outside the circle (or none): roam inside */
+        int cand2[512]; int nc = 0; float roam = r * 0.8f; roam *= roam;
+        for (int i = 0; i < n && nc < 512; i += st) { float *q = brd_node(a, i); if (brd_inside(q, cx, cy, roam) && brd_d2(q, pos) < 4000.f * 4000.f) cand2[nc++] = i; }
+        if (!nc) for (int i = 0; i < n && nc < 512; i += st) if (brd_inside(brd_node(a, i), cx, cy, roam)) cand2[nc++] = i;
         if (nc) { float *q = brd_node(a, cand2[brd_rand() % nc]); for (int j = 0; j < 3; j++) b->goal[j] = q[j];
             if (brd_goal(id, b->goal, 256.f, 4, 0)) { b->mode = 3; b->mode_until = now + 45000; } }
     }

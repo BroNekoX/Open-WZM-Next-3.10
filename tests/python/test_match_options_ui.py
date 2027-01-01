@@ -26,8 +26,29 @@ function __mkEl(kind)
   add('SetAnchorsAndPosition', function(self, a, b, c, d, l, t, r, bo) self.rect = { l, t, r, bo } end)
   add('addElement', function(self, c) self.children[#self.children + 1] = c; c.parent = self end)
   add('getFirstChild', function(self) return self.children[1] end)
-  add('getNextSibling', function(self) return nil end)
-  add('RemoveFromParent', function(self) self.removed = true end)
+  add('getNextSibling', function(self)
+    if not self.parent then return nil end
+    for i, child in ipairs(self.parent.children) do
+      if child == self then return self.parent.children[i + 1] end
+    end
+  end)
+  add('RemoveFromParent', function(self)
+    if self.parent then
+      for i, child in ipairs(self.parent.children) do
+        if child == self then table.remove(self.parent.children, i); break end
+      end
+      self.parent = nil
+    end
+    self.removed = true
+  end)
+  add('closeTree', function(self)
+    while self.children[1] do self.children[1]:closeTree() end
+    self:RemoveFromParent()
+    self.closed = true
+  end)
+  add('IsVisible', function(self) return self.visible ~= false end)
+  add('setPriority', function() end)
+  add('Wait', function(self) self.wait = {}; return self.wait end)
   add('SetAlpha', function(self, a) self.alpha = a end)
   add('GetAlpha', function(self) return self.alpha end)
   add('SetRGBFromInt', function(self, c) self.rgb = c end)
@@ -39,6 +60,13 @@ function __mkEl(kind)
   add('SetVisible', function(self, v) self.visible = v end)
   add('setImage', function(self, m) self.image = m end)
   add('registerEventHandler', function(self, n, f) self.events[n] = f end)
+  add('addEventHandler', function(self, n, f)
+    local old = self.events[n]
+    self.events[n] = function(ev)
+      if old then old(ev) end
+      return f(self, ev)
+    end
+  end)
   add('processEvent', function(self, ev)
     local f = self.events[(ev or {}).name]
     if f then return f(ev) end
@@ -163,6 +191,26 @@ class MatchOptionsUiTest(unittest.TestCase):
         for old in ('对敌伤害倍率', '免疫敌方伤害', '开火间隔倍率', '角色移动速度倍率',
                     '备弹 / 弹匣补充', '移除开火后坐力', '多人模式：所有人机原地不动'):
             self.assertNotIn(old, page)
+
+    def test_viewport_fit_keeps_wide_phones_and_fits_tablets(self):
+        try:
+            import lupa
+        except ImportError:
+            self.skipTest('needs lupa')
+        import clean_base
+        lua = lupa.LuaRuntime()
+        lua.execute(STUB)
+        lua.globals().M = lua.execute(clean_base.page_source())
+        # >=16:9 phones are left exactly as before (including 16:9's historical slight bleed).
+        for w, h in ((2400, 1080), (1920, 1080)):
+            lua.execute("_1080p=%s; LUI.primaryRoot={getRect=function() return 0,0,%s,%s end}" % (h / 1080, w, h))
+            self.assertAlmostEqual(float(lua.eval('M.viewportFit()')), 1.0, places=6)
+        # 4:3 tablet: 1600x1200, _1080p=1200/1080 -> design width 2160 needs 2/3.
+        lua.execute("_1080p=1200/1080; LUI.primaryRoot={getRect=function() return 0,0,1600,1200 end}")
+        self.assertAlmostEqual(float(lua.eval('M.viewportFit()')), 2/3, places=6)
+        # 16:10 tablet: 2560x1600 -> 0.8 (same content width, real pixel width).
+        lua.execute("_1080p=1600/1080; LUI.primaryRoot={getRect=function() return 0,0,2560,1600 end}")
+        self.assertAlmostEqual(float(lua.eval('M.viewportFit()')), 0.8, places=6)
 
     def test_behavior_eight_cards(self):
         try:

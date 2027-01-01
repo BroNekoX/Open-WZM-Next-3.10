@@ -131,8 +131,10 @@ class SourceTest(unittest.TestCase):
         src = source()
         for tok in ("setOnCapturedPointerListener", "requestPointerCapture", "releasePointerCapture",
                     "wzm.KbmCapture", "kbCaptured", "keepTarget", "getDecorView",
-                    "PointerIcon", "getSystemIcon", "setPointerIcon"):
+                    "isFocused", "hasPointerCapture", "getHistoricalAxisValue"):
             self.assertIn(tok, src, tok)
+        self.assertNotIn('setPointerIcon', src)
+        self.assertEqual(src.count("'getHistorySize'"), 1)
         self.assertRegex(src, r"var KBCAP_DEX='([A-Za-z0-9+/=]+)';")
         m = re.search(r"var KBCAP_DEX='([A-Za-z0-9+/=]+)';" , src)
         raw = base64.b64decode(m.group(1))
@@ -173,6 +175,10 @@ BASE = (
     'const defaultLua="-- old body";\n'
     "var whitelist={tex:[1,3],smooth:[0,1],uiScale:[0.5,1],hz:[100,800]};\n"
     "log('script-start',{log:'v3'});\n"
+    "globalThis.labCombatCfg=s.combat;\n"
+    "const cur=s;\n"
+    "if(installed||m.name!=='libgame.so')return;installed=true;\n"
+    "pre+=(globalThis.labSettingsLua||'');\n"
     "function pump(){\n"
     "   if(status===0&&result.startsWith('equipment-save:'))result=globalThis.labSaveEquipment(result.slice(15));\n"
     "   if(status===0&&result.startsWith('settings-save:')){globalThis.labSaveSettings(result.slice(14));result='settings-save-committed';}\n"
@@ -180,6 +186,7 @@ BASE = (
     "}\n"
     "pre+='rawset(_G,\"ProjectWZMPageSource\",'+JSON.stringify(devPage||LAB_PAGE_LUA)+');';\n"
     "globalThis.labPumpGate={cb:pumpCb,cm:gate,ctl:LAB_CTL,orig:orig};\n"
+    "try{globalThis.labStateWrite('js-start');}catch(_){}\n"
     "const orig=Interceptor.replaceFast(b.add(0x47ded18),gate.lab_pcall);\n"
 )
 BODY = "local x = 1\nreturn 'ok:' .. tostring(x)\n"
@@ -211,7 +218,8 @@ class SpliceTest(unittest.TestCase):
         self.assertIn('labkbm', self.C.generated_names(self.js))
         # allowed 集合里没登记会 FAIL 在 check_assembled 的『标记块配对』
         allowed = {'labfix', 'labinfil', 'labfps', 'labfpsget', 'labgfx', 'labkbm', 'labthr', 'labperf',
-                  'labgpu', 'labglyph', 'labpool', 'labsndrep', 'lablanfix', 'labfixedbots', 'labbotdmg', 'labname', 'laboffline'}
+                  'labgpu', 'labbrrequest', 'labbrcapacity', 'labbrready', 'labgrade', 'labfg', 'labglyph', 'labengfix', 'labpool', 'labsndrep', 'lablanfix', 'labfixedbots', 'labbotdmg', 'labname', 'laboffline',
+                  'labfatal', 'labpumpsafe', 'labscenegate'}
         self.assertLessEqual(set(self.C.generated_names(self.js)) - set(['labbrdir']), allowed)
 
     def test_after_the_pump_dispatch_anchor(self):

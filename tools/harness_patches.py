@@ -77,15 +77,31 @@ REVIEWED = {
     ),
     'lan-reset-vm-state': (
         'fb09b6c1b9f56ec26e62e4a25f4a183048aa072c1d0d583dea4829e7f74f9e8c',
-        '5a9679a00f1d62a8b53656b31f6eb74f74df79282ae7657daec3e5aff034ea20',
+        '3e9b7f30d57fed7e21eda81c01de3d753bf4db27875a24784477bf9962bd916f',
     ),
     'android10-exception-probe': (
         '1854d9258c618717c6573d49c8dceab8f8cc783797013b361723ad9d57a86a6c',
         'f4ff4d7cf32848aa59090ce08fbcee0b6ea30d67dc4df9661bb0007a35911a04',
     ),
+    'br-difficulty-normalize': (
+        'cde8e29aba9d4307f93f4d048d9ca12b25c440a3ea423d8fd581ed75538f8f06',
+        '67bb188ebbd2325306b8ccac0166ca96bb8d4b6bb7ae34db065dcd84e7390735',
+    ),
+    'br-difficulty-lua': (
+        '5b794b9eb2d584929469ae46046fc99c5c930a77dbd472e8e5739bdaeb37f3d9',
+        '4d0eabf4d27b56aba143dd0684508a7876d42c793c0e73d293bb90c867d377cd',
+    ),
+    'br-96-squads': (
+        'cc7716614e6e1d045eb74ab164da721534aca4766a3f1dce1565227105e904ba',
+        '9a2c4a60a98ec9e98bd89497241a1b09b89da48639a6612a318457dd9925a94e',
+    ),
+    'lan-request-state': (
+        '552048fe3f18c1ce59ac2f0b2d4b079d498e3bdf73432d6298b3929f39ac7095',
+        '74f2455c0a9de7dccb9451974956f48d733dc7eba579cf5dc7df2a85961022f4',
+    ),
     'lan-state-party-signals': (
-        '4e7e9b3aa05ab094c24d4ab84e82873217a56a338733bc1ac6e0cc3cca004e63',
-        '5e19141019f1b72983d54f08944a43e7bc9882cba00e97c58df043660ddc65d2',
+        '87b3ca6262684ef165683d569ecf83ae0ea82e1e21f111e56ec57b6d33e3068f',
+        '206f1a313ae21cfd76e5d58ff3e6906446a65199ca087fbddaca899d2f264c01',
     ),
     'pump-frame-owner': (
         '51fbd61e7cfb399fd9523d1ca18c24aa888aa4bb88dbe4915f1fe5fd277cda7a',
@@ -97,16 +113,16 @@ REVIEWED = {
     ),
 
     'lan-search-full-reset': (
-        '87a1a8a9435c865c4389abf1694cd71a23b2e47580fbfe7e2baab7a06e07fc5f',
-        '4a908a1bfb22744e4b19f3e2972c539a3fd70f8521a9a36bd492b62a561a356a',
+        'b471b1eea19bfc8c91d3e18885f04270c6bdf147666d77bf71c0388b2f9be929',
+        'c93271cc5b4ed079990690f01e14b0685dae677cc3fe6d2f592cbf61338b57f6',
     ),
     'lan-join-inline-clean-record-check': (
-        '27bc31facd954dc05ffe757a6741184e56c191b6e4646f4af646453df92402d7',
-        '08ba3b09ee1cb6deb0d7c705821bc1466d94c214cb72d0a7e7c98633d0c89a81',
+        'ea032250941e03381de167789b6837e5faa3c2727db71895603e0f125b6772f8',
+        'c9cf968e7cda6d8fa3f1400946298cc4c65e189723a753ba0edeefbb069fe9b4',
     ),
     'lan-join-drop-dead-retry': (
         '8d6a823d5cb52dfb7b326a691f602ff1b55a5ba4944372043f3da6e5108dc686',
-        '0ccd1374c81b2be0a7870774f48fcc29fb4f8a4dfef88feb858b19e067eda4a1',
+        '89307943be50c14e4fcf900c825bbd10cacb1692cd24c45bbac01e2f862786d6',
     ),
     'settings-valid-primary': (
         'd795558e0ed8948f2f802d44be6e7e094d8974e849f815ae72005dfdb270fe0c',

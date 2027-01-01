@@ -3,8 +3,7 @@
  * (sha256 1f2ec35c…). Each fix is applied only when every original byte matches; an already
  * patched site is accepted as-is. A mismatch is reported without touching code or retrying.
  * No timers: pure patches run once at startup and the glass guard stays entirely in C.
- * Do not port upstream's [gscvars] constant rewrites here: runtime on OnePlus 9 showed the game
- * never reached the HTML bootstrap with them, and removing only those rewrites restored boot. */
+ * Large Verdansk rooms have a separate opt-in module-load step in br_capacity.js. */
 if(!globalThis.labEngineFixes){
  globalThis.labEngineFixes={state:'pending',err:'',patches:{},glass:{state:'off',err:'',outside:0},cm:null,gp:null};
  (function(){

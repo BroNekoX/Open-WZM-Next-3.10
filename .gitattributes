@@ -1,0 +1,4 @@
+updates/nexter/**/*.nx binary
+updates/nexter/foreign/source/*.json -text
+updates/nexter/**/version.json -text whitespace=cr-at-eol
+updates/nexter/version.json -text whitespace=cr-at-eol

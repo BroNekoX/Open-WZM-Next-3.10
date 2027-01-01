@@ -24,7 +24,7 @@ if(!globalThis.labGpuBatchArmed){
           clamp:40,clampCount:41,clamped:42,clampRejected:43,clampAllocFailures:44,
           fieldModules:46,fieldFolds:47,fieldRejected:48,
           fmaModules:49,fmaFolds:50,fmaChainRejected:51,fma:52,
-          identModules:53,identFolds:54,identChainRejected:55,ident:56};
+          identModules:53,identFolds:54,identChainRejected:55,ident:56,grade:57,graded:62};
   var ST={state:'pending',err:''};
   /* CModule 的 cell 指针只有 install() 之后才有；stats()/set()/half() 在装之前也必须能回答。 */
   var M=null,R=null;
@@ -43,6 +43,7 @@ if(!globalThis.labGpuBatchArmed){
     fieldModules:u(MO.fieldModules),fieldFolds:u(MO.fieldFolds),fieldRejected:u(MO.fieldRejected),
     fma:u(MO.fma),fmaModules:u(MO.fmaModules),fmaFolds:u(MO.fmaFolds),fmaChainRejected:u(MO.fmaChainRejected),
     ident:u(MO.ident),identModules:u(MO.identModules),identFolds:u(MO.identFolds),identChainRejected:u(MO.identChainRejected),
+    grade:u(MO.grade),graded:u(MO.graded),
     hhasMiss:u(MO.hhasMiss),unknownCmd:GB.unknown,wrapped:Object.keys(GB.asked).length,err:GB.err||GB.devErr||GB.oldmapErr||ST.err||''};
   }
   /* 对局内的在线 A/B（上游同名 API）：set(merge,crumbs) 开关合并与 breadcrumb 丢弃，
@@ -85,7 +86,7 @@ if(!globalThis.labGpuBatchArmed){
     }catch(e){GB.oldmapErr=String(e&&e.message||e).slice(0,120);}
     /* 上游 wantClamp：OLDMAPS.length>0 && String(gs.oldmap_clamp||'1')!=='0'。缺键默认开。 */
     var wantClamp=haveOld&&String(CFG.oldmap_clamp||'1')!=='0';
-    if(!wantMerge&&!wantCrumbs&&!halfMask&&!wantClamp&&!wantFma&&!wantIdent){ST.state='off';logx({state:'off'});return;}
+    if(!globalThis.labGrade&&!wantMerge&&!wantCrumbs&&!halfMask&&!wantClamp&&!wantFma&&!wantIdent){ST.state='off';logx({state:'off'});return;}
     /* libvulkan：一次性探测，取不到就 skipped，不重试。 */
     var vk=Process.findModuleByName('libvulkan.so');
     if(!vk){try{vk=Module.load('libvulkan.so');}catch(_){vk=null;}}
@@ -174,6 +175,10 @@ if(!globalThis.labGpuBatchArmed){
     M.add(4*MO.clamp).writeU32(wantClamp?1:0);
     M.add(4*MO.fma).writeU32(wantFma?1:0);
     M.add(4*MO.ident).writeU32(wantIdent?1:0);
+    if(globalThis.labGrade){
+     globalThis.labGrade.forEach((x,i)=>M.add(4*(MO.grade+1+i)).writeFloat(x));
+     M.add(4*MO.grade).writeU32(1);
+    }
     if(wantClamp)logx({msg:'bindless image index clamp on (converted maps installed)'});
     else if(haveOld)logx({msg:'bindless image index clamp off (labGpu.oldmap_clamp=0)'});
     /* 半速只在开的时候把 gb_frame 注册进唯一的 0x209f6f0 dispatcher（frame_hook.c）；它给 parity 提供帧计数。 */
@@ -213,7 +218,7 @@ if(!globalThis.labGpuBatchArmed){
      if(ret.isNull())return ret;
      if(wantClamp&&name==='vkCreateDescriptorSetLayout'){oldmapLayoutHook(ret);return ret;}
      if(!wantMerge&&name!=='vkCmdFillBuffer'&&!(halfMask&&AMORT.indexOf(name)>=0)&&
-        !((wantClamp||wantFma||wantIdent)&&name==='vkCreateShaderModule'))return ret;
+        !((wantClamp||wantFma||wantIdent||globalThis.labGrade)&&name==='vkCreateShaderModule'))return ret;
      if(name==='vkCreateDevice'){
       if(!GB.realCreateDevice)GB.realCreateDevice=new NativeFunction(ret,'int',['pointer','pointer','pointer','pointer']);
       return GB.devCb;

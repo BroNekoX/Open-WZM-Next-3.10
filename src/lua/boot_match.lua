@@ -13,24 +13,9 @@ end
 
 local function start(menu)
  if state.phase~="idle" then return true end
- -- 访客不能走本地 start：否则进 create 分支会把 host 的 party 重建掉。
- -- 不能只看 Lobby.AreWePrivatePartyHost()：本地单人房它也是 false（6.6.3 首版因此误拦没联网的玩家）。
- -- 只有“当前这个大厅有 >1 个真人，且本机不是 host”才是 guest；solo 一律放行原有 start 流程。
- local lanMembers=0
- pcall(function()
-  local n=tonumber(Lobby.GetCurrentNumLobbyMembers(0)) or 0
-  for i=0,math.min(n,18)-1 do
-   local x=tonumber(LUI.DataSourceInGlobalModel.new('alwaysLoaded.activeParty.members.'..i..'.xuid'):GetValue(0)) or 0
-   if x>4294967296 then lanMembers=lanMembers+1 end
-  end
- end)
-local guest=false
-if lanMembers>1 then
-  -- 统一走 boot_gate 的 roster 判定（memberIndex 0 + isMyPlayer），不再用会残留的
-  -- ProjectWZMLanHosting / state.hosting；VM 重建或 join 后短暂窗口也不会弄反 host。
-  guest=(lanRoomRole(true)=='guest')   -- 安全判定不能吃 lanRoomRole() 的秒级缓存
-end
- if guest then
+ -- 换 VM 时 roster 可能暂时只剩本机，不能用人数覆盖桥确认的访客身份。
+ local lanRole,lanMembers=lanRoomRole(true)
+ if lanRole=='guest' or lanJoinPending() then
   if rawget(_G,'__labGuestBlockN')~=lanMembers then
    rawset(_G,'__labGuestBlockN',lanMembers)
    Lab.log('lan-start','guest-block|n='..lanMembers)
@@ -38,7 +23,7 @@ end
   local hint=LUI.UIText.new()
   hint:SetAnchorsAndPosition(0.5,0.5,0,0,-560*_1080p,560*_1080p,105*_1080p,165*_1080p)
   hint:SetFont(FONTS.GetFont(FONTS.PrimaryBold.File));hint:SetFontSize(30*_1080p);hint:SetAlignment(LUI.Alignment.Center)
-  hint:setText("等待房主开始游戏；访客不能重新建房")
+  hint:setText(lanRole=='guest' and "等待房主开始游戏；访客不能重新建房" or "正在连接主机，请等待加入完成")
   menu:addElement(hint)
   menu:Wait(3000).onComplete=function()pcall(function() hint:RemoveFromParent() end)end
   return true
@@ -59,6 +44,15 @@ end
    menu:Wait(4500).onComplete=function()state.memoryWarning=nil;hint:RemoveFromParent()end
   end
   return true
+ end
+ local function showBrHint(message)
+  local hint=LUI.UIText.new()
+  hint:SetAnchorsAndPosition(0.5,0.5,0,0,-560*_1080p,560*_1080p,105*_1080p,165*_1080p)
+  hint:SetFont(FONTS.GetFont(FONTS.PrimaryBold.File));hint:SetFontSize(30*_1080p)
+  hint:SetAlignment(LUI.Alignment.Center)
+  hint:setText(message)
+  menu:addElement(hint)
+  menu:Wait(4500).onComplete=function() hint:RemoveFromParent() end
  end
  local selection=ProjectWZMLocalCustomization
  if selection.squadSize~=2 and selection.squadSize~=3 and selection.squadSize~=4 then return false end
@@ -125,16 +119,18 @@ end
  if ee<0 then ee=0 elseif ee>15 then ee=15 end
  state.botFriendly,state.botEnemy=ff,ee
  if state.mode=="br" then
-  -- 老外 defaultLua:799：大厅人数按整队向上取整。我们先只把「总人数夹到本图大厅上限」
-  -- 这一半落地（佛丹斯科 48 -> 32 就是 DEV ERROR 5225 那条的修复）；整队取整的值
-  -- 记在 state.brLobby 里，等 C 侧 lab310FixedSquads 的人数白名单（模板 2235 行的
-  -- 16/24/32/48/64/120）放宽后再拿去当 playerCount —— 那个 dvar 是「主机实际人数上限」，
-  -- 引擎会照它把人机补满，写一个不在白名单里的数（例如 50）会同时关掉投放。
   local lobby=(rawget(_G,'ProjectWZMBRLobby') or {})[state.map]
-  local total=tonumber(selection.selectedBRCount()) or lobby or 32
+  local total=tonumber(selection.selectedBRCount()) or 32
+  if state.map=='mp_mgl_verdansk' then
+   local pool=rawget(_G,'ProjectWZMVerdanskPool')
+   if total>32 and not pool then
+    showBrHint(pool==false and '大房间扩容未生效，请选择 32 人' or '首次选择大房间，请保存设置并重启游戏')
+    return true
+   end
+  end
   if lobby and total>lobby then total=lobby end
   if total<2 then total=2 end
-  state.brLobby=math.ceil(total/state.squadSize)*state.squadSize
+  state.brHumans=math.max(1,lanMembers or 1)
   state.playerCount=total
  else
   state.playerCount=ff+ee+1
@@ -161,13 +157,7 @@ end
    rawset(_G,'ProjectWZMVerdanskLog',table.concat(gate,'|'))
   if not installed then
    rawset(_G,"ProjectWZMVerdanskStatus","status="..table.concat(seen,","))
-   local hint=LUI.UIText.new()
-   hint:SetAnchorsAndPosition(0.5,0.5,0,0,-560*_1080p,560*_1080p,105*_1080p,165*_1080p)
-   hint:SetFont(FONTS.GetFont(FONTS.PrimaryBold.File));hint:SetFontSize(30*_1080p)
-   hint:SetAlignment(LUI.Alignment.Center)
-   hint:setText("佛丹斯科资源未就绪 status="..table.concat(seen,","))
-   menu:addElement(hint)
-   menu:Wait(4500).onComplete=function() hint:RemoveFromParent() end
+   showBrHint("佛丹斯科资源未就绪 status="..table.concat(seen,","))
    return true
   end
  end
@@ -295,21 +285,18 @@ rawset(_G,"ProjectWZMMatchTick",function()
   return "local-play:bound"
  end
   if state.phase=="create" then
-   -- 局域网主机已有访客时，不能走 local-create-match-lobby（那条会重建 party、把访客丢掉）。
-   -- 老外 defaultLua:816-841：只数 64 位 xuid 的真人，沿用现有大厅直接起图。
-   local lanMembers=0
-   pcall(function()
-    local n=tonumber(Lobby.GetCurrentNumLobbyMembers(0)) or 0
-    for i=0,math.min(n,18)-1 do
-     local x=tonumber(LUI.DataSourceInGlobalModel.new("alwaysLoaded.activeParty.members."..i..".xuid"):GetValue(0)) or 0
-     if x>4294967296 then lanMembers=lanMembers+1 end
-    end
-   end)
-   local lanHost=(lanRoomRole(true)=='host')   -- 安全判定 fresh
+   -- 按钮和 create 分属不同帧，期间加入成功就不能再重建 party。
+   local lanRole,lanMembers=lanRoomRole(true)
+   if lanRole=='guest' or lanJoinPending() then
+    state.cancel()
+    return "local-play:reset-idle"
+   end
+   local lanHost=lanRole=='host'
    -- BR 主机同样沿用现有 party 起局；只有 local-create-match-lobby 会重建 party 丢访客。
    -- This dvar supplies the host's actual player limit (default 16).
    -- 局域网多人房沿用老外的 12 人上限，否则 0 人机/少人机的房只允许 1 人，访客会被挤掉。
-   if lanMembers>1 and lanHost and state.mode~='br' then state.playerCount=12 end
+   if state.mode=='br' then state.brHumans=math.max(1,lanMembers or 1)
+   elseif lanMembers>1 and lanHost then state.playerCount=12 end
    n(Dvar,"2414681ecab880f")("#x3818c699a5caaee4f",state.playerCount)
    if lanMembers>1 and lanHost then
     if rawget(_G,'__labLanStartLogN')~=lanMembers then
@@ -468,6 +455,7 @@ do
  rawset(_G,"ProjectWZMLanHost",function()
   if rawget(_G,"ProjectWZMLanHosting")==true then lab.lanRoomDismissed=false return true end
   local stNow=rawget(_G,"ProjectWZMLanState")
+  if lanJoinPending() or (stNow and tonumber(stNow.lanGuest)==1) then return false,'正在加入或已是访客' end
   if type(stNow)=='table' and (stNow.hosting==true or stNow.hosting==1) then
    rawset(_G,"ProjectWZMLanHosting",true)
    lab.lanRoomDismissed=false

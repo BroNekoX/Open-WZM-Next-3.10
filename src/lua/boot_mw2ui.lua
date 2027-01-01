@@ -363,7 +363,7 @@ do
   local outer,tabs=mmt.MenuTitle or root.MenuTitle,mmt.Tabs
   if type(tabs)=='userdata' and not tuned[tabs] then
    tabs:setPriority(1900)
-   tabs:SetScale(0.52)
+   -- 页签已按构造期 _1080p 布局，不要对整排字形和命中区再做一次合成放大。
    tuned[tabs]=true
   end
   if type(outer)~='userdata' or tuned[outer] then return end
@@ -1031,6 +1031,7 @@ do
    pcall(function() if root.closeTree then root:closeTree() end end)
   end
   if leaveNativeScope then leaveNativeScope() end
+  M.returnWeaponMenu=nil
   restoreDesignScale()
   restoreMobile(M.menu)
   restoreTabData()
@@ -1704,8 +1705,10 @@ do
   M.pendingPrivate=nil
   M.tabIndex=tonumber(select(2,pcall(function() return LUI.TabManager.GetCurrentTabIndex(root.MainMenuTabs.Tabs) end))) or 0
   hideMobile(menu)
-  -- 原生根默认可能记着上次页签；每次重新挂载回开始游戏。
-  if M.tabIndex~=0 then focusTab(0) end
+  -- 只对配装退出时引擎重建的那棵菜单恢复武器页，普通挂载仍回首页。
+  local target=M.returnWeaponMenu==menu and 1 or 0
+  M.returnWeaponMenu=nil
+  if M.tabIndex~=target then focusTab(target) end
   wireTabs(root)
   wireSystemButtons(root)
   tuneHeader(root)
@@ -1892,6 +1895,9 @@ do
    end
    -- MainMenuMobile 可以被整棵替换。必须先恢复桌面条件，再判断旧菜单引用。
    leaveNativeScope()
+   if top.name=='MainMenuMobile' and M.menu~=top.menu and M.tabIndex==1 then
+    M.returnWeaponMenu=top.menu
+   end
    lab.lastVisibleMenu=nil
    log('loadout:closed')
   end

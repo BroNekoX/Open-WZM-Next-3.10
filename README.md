@@ -3,7 +3,7 @@
 《使命召唤：战区手游》3.10 国内版（`com.activision.callofduty.wzm310x`）的离线/单机改造包：
 本地大逃杀与多人对局、人机、画质与规则设置、经典地图、局域网联机、战斗增益。
 
-- **当前版本**：[src/version.txt](src/version.txt) · [Nexter 签名更新清单](updates/nexter/version.json) · [使用和发布说明](docs/NEXTER-UPDATE.md)。旧版 Lua 在线更新已停用。公开源码不含游戏基线、APK 或私有签名材料。公开打包工具从环境变量 `WZM_KEYSTORE_PASSWORD` 读取本机签名口令。
+- **当前版本：v7.1.0（71010）** · [版本定义](src/version.txt) · [Recomp 202701010023 清单](updates/nexter/foreign/version.json) · [Nexter 签名更新清单](updates/nexter/version.json) · [使用和发布说明](docs/NEXTER-UPDATE.md)。旧版 Lua 在线更新已停用。公开源码不含游戏基线、APK 或私有签名材料。公开打包工具从环境变量 `WZM_KEYSTORE_PASSWORD` 读取本机签名口令。
 - **动手前必读**：[`AGENTS.md`](AGENTS.md)（强制规则）→ [`docs/STRUCTURE.md`](docs/STRUCTURE.md)（目录职责）→ [`docs/BUILD-CLEAN.md`](docs/BUILD-CLEAN.md)（拼装原理）
 
 ## 1. 三条命令

@@ -106,11 +106,12 @@ class SourceTest(unittest.TestCase):
         self.assertNotIn('readAllText', fps)
         self.assertIn('labGfxBootGfx', fps)
         self.assertIn('labFpsPendingGfx', fps)
-        for tok in ('0x209f6f0', '0x1449cec', '0x567e3e4'):
+        for tok in ('0x209f6f0', '0x1449cec', '0x567e3e4',
+                    '0x29afb6c', '0x1449cd8', '0x567e3e0'):
             self.assertIn(tok, fps, tok)
-        # 不碰刷新率：把面板压到 fps_limit 的 60 Hz 会让退局回大厅的 UI 变慢（2026-12-14 设备实测）。
-        self.assertNotIn('B.add(0x29afb6c)', fps)
-        self.assertNotIn('0x1449cd8', fps)
+        # 帧目标和显示刷新率都交给原生分发器；不在每帧 JS 回调里改寄存器。
+        self.assertNotIn('Interceptor.attach(', fps)
+        self.assertIn('D.fps(RA,T,RRRA,SENT,S.target,logOnMismatch);', fps)
 
     def test_boot_off_pump_thread(self):
         """盘读 + 定时器都进 setTimeout(0)；泵里只挂模块（fps 的同一套路）。"""
@@ -137,6 +138,10 @@ BASE = (
     'const defaultLua="-- old body";\n'
     "var whitelist={tex:[1,3],smooth:[0,1],uiScale:[0.5,1],hz:[100,800]};\n"
     "log('script-start',{log:'v3'});\n"
+    "globalThis.labCombatCfg=s.combat;\n"
+    "const cur=s;\n"
+    "if(installed||m.name!=='libgame.so')return;installed=true;\n"
+    "pre+=(globalThis.labSettingsLua||'');\n"
     "function pump(){\n"
     "   if(status===0&&result.startsWith('equipment-save:'))result=globalThis.labSaveEquipment(result.slice(15));\n"
     "   if(status===0&&result.startsWith('settings-save:')){globalThis.labSaveSettings(result.slice(14));result='settings-save-committed';}\n"
@@ -144,6 +149,7 @@ BASE = (
     "}\n"
     "pre+='rawset(_G,\"ProjectWZMPageSource\",'+JSON.stringify(devPage||LAB_PAGE_LUA)+');';\n"
     "globalThis.labPumpGate={cb:pumpCb,cm:gate,ctl:LAB_CTL,orig:orig};\n"
+    "try{globalThis.labStateWrite('js-start');}catch(_){}\n"
     "const orig=Interceptor.replaceFast(b.add(0x47ded18),gate.lab_pcall);\n"
 )
 BODY = "local x = 1\nreturn 'ok:' .. tostring(x)\n"

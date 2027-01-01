@@ -358,7 +358,7 @@ ok('抛错不影响 labgfx 的状态', ev6.state().state === 'idle');
   delete globalThis.labSndRep;
 }
 
-/* 线程优化：boot 不自作主张；settings-save 才立即把 config、local-settings 与运行态一起更新。 */
+/* 线程优化：boot 不自作主张；settings-save 只立即写 config 并更新运行态，local-settings 归基线单写。 */
 {
   const ev7 = makeEnv({});
   const calls = [];
@@ -373,13 +373,13 @@ ok('抛错不影响 labgfx 的状态', ev6.state().state === 'idle');
   globalThis.labGfx.apply({ thread: 1 });
   ok('settings-save 的 thread 变化排一个定时器', ev7.timeouts.length === 1, ev7.timeouts.length);
   while (ev7.timeouts.length) ev7.timeouts.shift()();
-  ok('线程开关按 写 config -> 写 local -> 启停 的顺序落地',
-     JSON.stringify(calls) === JSON.stringify([['config', 1], ['local', 1], ['apply', 1]]), calls);
+  ok('线程开关按 写 config -> 启停 的顺序落地，不再并发改 local-settings',
+     JSON.stringify(calls) === JSON.stringify([['config', 1], ['apply', 1]]), calls);
   globalThis.labGfx.apply({ thread: 1 });
   ok('相同 thread 值不重复排定时器', ev7.timeouts.length === 0, ev7.timeouts.length);
   globalThis.labGfx.apply({ thread: 0 });
   while (ev7.timeouts.length) ev7.timeouts.shift()();
-  ok('关线程优化同样写盘并停止', calls.slice(-3).every((c, i) => c[0] === ['config', 'local', 'apply'][i] && c[1] === 0), calls);
+  ok('关线程优化同样写盘并停止', calls.slice(-2).every((c, i) => c[0] === ['config', 'apply'][i] && c[1] === 0), calls);
 }
 {
   const ev8 = makeEnv({ thread: 1 });

@@ -11,6 +11,7 @@ reverse/findings/lan-660-20261217.md §3），不是“不存在的库”；本�
 """
 import json
 import os
+import subprocess
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -117,6 +118,14 @@ class LanGuardAndGuestStatsTest(unittest.TestCase):
         self.assertEqual(syms['guest_stats_override']['offset'], '0xbacf760')
         self.assertEqual(syms['guest_stats_override']['kind'], 'data')
 
+class LanProbeTimeTest(unittest.TestCase):
+    def test_probe_does_not_override_log_timestamp(self):
+        src = read(JS)
+        self.assertNotIn('return {t:Date.now()', src)
+        self.assertIn('return {vm:Number(globalThis.labVmAt||0),inm:', src)
+        self.assertIn("log('lan-probe',o)", src)
+
+
 class LanJoinLeaveFixTest(unittest.TestCase):
     def test_join_cleanup_uses_foreign_inparty_leave_order(self):
         src = read(JS)
@@ -124,8 +133,7 @@ class LanJoinLeaveFixTest(unittest.TestCase):
                       '0x2893508', '0x5658320', '0x567b5c8',
                       'labLanJoinLeaveArmed', 'join cleanup: left the old party first', 'labLjLeave(party,tmp)'):
             self.assertIn(token, src, token)
-        # leave 必须在原 lanJoin 的入口（Interceptor.attach 0x14c76f8）里，在调用原函数前执行
-        self.assertIn(".add(0x14c76f8),{onEnter:function(a){", src)
+        self.assertNotIn("Interceptor.attach(labLjB.add(0x14c76f8)", src)
         self.assertLess(src.index('labLjLeave(party,tmp);'), src.index("msg:'join cleanup: left the old party first'"))
 
     def test_join_cleanup_addresses_registered_in_abi(self):
@@ -146,6 +154,28 @@ class LanJoinLeaveFixTest(unittest.TestCase):
             self.assertEqual(syms[name]['sig'], sig, name)
             self.assertEqual(syms[name]['kind'], kind, name)
 
+class LanSessionContinuityTest(unittest.TestCase):
+    def test_guest_identity_survives_in_match_vm_and_is_pushed(self):
+        gate = read(os.path.join(ROOT, 'src', 'lua', 'boot_gate.lua'))
+        patches = {x['id']: x['evidence']['after'] for x in json.loads(read(os.path.join(ROOT, 'src', 'harness', 'patches.json')))['patches']}
+        state = patches['lan-state-party-signals']
+        self.assertIn("globalThis.labLanSession", state)
+        self.assertIn("st.lanGuest='+sGuest", state)
+        self.assertIn("st.lanRevision='+sRev", state)
+        self.assertIn("ls.lanGuest", gate)
+        self.assertIn("ls.lanRevision", gate)
+        self.assertIn("return 'guest',n", gate)
+
+    def test_pending_join_is_cancelled_on_vm_change(self):
+        src = read(JS)
+        self.assertIn("globalThis.labLanCancelJoin('vm change')", src)
+        self.assertNotIn("labLanPendingTimer", src)
+        self.assertIn("globalThis.labLanPendingJoin=null", src)
+        self.assertIn("sess.guest=true;sess.revision++", src)
+        self.assertIn("lsess.guest=false", src)
+        self.assertIn("cancelled by match start", read(os.path.join(ROOT, 'src', 'lua', 'boot_match.lua')))
+
+
 class LanV663RootFixTest(unittest.TestCase):
     def test_sidekeep_native_wiring_and_pointer_slots(self):
         src = read(JS)
@@ -159,7 +189,9 @@ class LanV663RootFixTest(unittest.TestCase):
         self.assertIn("labSkSetSlot.writePointer(labSkBase.add(0x1246bf0))", src)
         self.assertIn("extern void *sk_party;", c)
         self.assertIn("extern void *sk_set;", c)
-        self.assertNotIn("0x51ec8", c)   # 老外 C hook 只看 active；host 门在 Lua 的 sideTeamWant，不是这里
+        for flag in ("0x51ec9", "0x51ec8"):
+            self.assertLess(c.index("!*(volatile char *)(p + " + flag + ")"), c.index("((setfn)sk_set)"))
+            self.assertIn("p.add(" + flag + ").readU8()===0", src)
         abi = json.loads(read(ABI))["symbols"]
         syms = {s["name"]: s for s in abi}
         for n, off in (("party_set_team", "0x1246bf0"), ("game_frame_tick", "0x209f6f0"),
@@ -177,9 +209,10 @@ class LanV663RootFixTest(unittest.TestCase):
         p = json.loads(read(os.path.join(ROOT, "src", "harness", "patches.json")))["patches"]
         by = {x["id"]: x["evidence"]["after"] for x in p}
         self.assertIn("globalThis.labLanHostWanted===true&&b.add(0x5da2db8).add(0x51ec9).readU8()!==0", by["lan-party-host-state"])
-        self.assertIn("||lanCanRespond()!==0", by["lan-party-host-state"])
+        self.assertNotIn("||lanCanRespond()", by["lan-party-host-state"])
+        self.assertIn("add(0x51ec8).readU8()!==0", by["lan-party-host-state"])
         self.assertIn("function resetVm(){lastSig='';lastCmd=''", by["lan-reset-vm-state"])
-        self.assertIn("return {tick,info:()=>({net,fix,status,servers}),resetVm};", by["lan-reset-vm-state"])
+        self.assertIn("return {tick,info:()=>({net,fix,status,servers}),resetVm,refreshNet};", by["lan-reset-vm-state"])
 
     def test_lan_admin_kick_channel_and_ui_rows(self):
         src = read(JS)
@@ -206,8 +239,8 @@ class LanV663RootFixTest(unittest.TestCase):
         self.assertIn("ProjectWZMIsFFAMode", p)
         self.assertNotIn("not mpIsFFA(", p)      # boot_page 的文件级 local，在 boot_pump 里是 nil（现场 3508 行）
         self.assertIn("if lanRoomRole()~='guest' and not inGame then want=side end", p)
-        self.assertIn("local lanMembers=0", m)
-        self.assertIn("if lanMembers>1 then", m)
+        self.assertEqual(2, m.count("local lanRole,lanMembers=lanRoomRole(true)"))
+        self.assertEqual(2, m.count("if lanRole=='guest' or lanJoinPending() then"))
         self.assertNotIn("guest = (Lobby.AreWePrivatePartyHost()==false)", m)
 
     def test_difficulty_written_before_the_bot_assign_that_reads_it(self):
@@ -216,7 +249,7 @@ class LanV663RootFixTest(unittest.TestCase):
         self.assertLess(m.index("rawset(_G,'ProjectWZMMatchDifficulty',state.difficulty)"),
                         m.index("state.thirdPerson=selection.thirdPerson"))
         self.assertLess(p.index("rawset(_G,'ProjectWZMMatchDifficulty',ms0.difficulty)"),
-                        p.index("local _ab=rawget(_G,'ProjectWZMBotAssign')"))
+                        p.index("local assign=rawget(_G,'ProjectWZMBotAssign')"))
 
     def test_br_infil_plunder_node_refresh_is_inside_refresh(self):
         s = read(os.path.join(ROOT, "src", "js", "br_infil.js"))
@@ -245,14 +278,24 @@ class LanRoomOverlayTest(unittest.TestCase):
         self.assertIn('function M.buildRoom(parent)', self.room)
         self.assertIn('M.lanRoomRoster = partLanRoomRoster', self.room)
         for token in ("'lanroom_gear'", "'lanroom_leave'", "'lanroom_start'",
+                      "'lanroom_settings'", "'lanroom_side_'",
+                      'SettingsButton', 'sideTeamTick', '__labPinHostTeam',
                       'M.lanRoomRoster', 'waitLbl', '对局结束后房间会保留'):
             self.assertIn(token, self.room, token)
+
+    def test_room_has_settings_and_three_side_options(self):
+        # 右下/右上入口与三选项顺序：随机 / 特别小组(2) / 战术核心(1)。
+        self.assertIn("roomButton('lanroom_settings', '游戏设置', 830, -443, 200, 58, openSettings", self.room)
+        self.assertIn("local sideOpts = { { 'random', '随 机' }, { 2, '特别小组' }, { 1, '战术核心' } }", self.room)
+        self.assertIn("lab.rendererOptions.team_side = lab.sideRandom and 0 or lab.side", self.room)
+        bootpage = read(os.path.join(ROOT, 'src', 'lua', 'boot_page.lua'))
+        self.assertIn("local ts=tonumber(ss.gfx.team_side)\n   if ts==0 then", bootpage)
 
     def test_room_ui_is_prebuilt_before_menu_returns(self):
         # LUI 的触摸树是 build 时定型的：事后 addElement 的按钮收不到 button_action（本机实测）。
         # build 末尾必须在 return menu 前建好并藏起来，lanRoomTick 只 SetVisible(true)。
-        tail = self.page[self.page.rindex('if type(M.buildRoom) == '):]
-        self.assertLess(tail.index('if type(M.buildRoom) == '), tail.index('return menu'))
+        tail = self.page[self.page.rindex('if not closeLayer and type(M.buildRoom) == '):]
+        self.assertLess(tail.index('if not closeLayer and type(M.buildRoom) == '), tail.index('return menu'))
         self.assertIn('menu.__labRoomHiddenUI = roomUI', tail)
         self.assertIn('setVisible(roomUI, false)', tail)
         self.assertIn('menu.__labRoomHiddenUI=nil', self.gate)
@@ -262,7 +305,7 @@ class LanRoomOverlayTest(unittest.TestCase):
         self.assertIn('pcall(Lab.lanRoomTick,top)', self.match)
         self.assertIn("nm~='MainMenuMobile' and nm~='labmodeselect'", self.gate)
         self.assertIn('lab.lanRoomJoinAt', self.gate)
-        self.assertIn('local pending=joinAt>0 and (now-joinAt)<30', self.gate)
+        self.assertIn('st.joinAck~=lab.lanJoinSeq', self.gate)
         # 房主绝不能盖 guest 房间层：他要用普通「选择模式」改图/模式。
         self.assertIn("local eligible=(roleName=='guest') or (roleName=='solo' and pending)", self.gate)
         self.assertNotIn('eligible=host or', self.gate)
@@ -272,7 +315,7 @@ class LanRoomOverlayTest(unittest.TestCase):
         self.assertIn('isMyPlayer', self.gate)
         self.assertIn('if n>1 and seatHost~=nil then host=seatHost else host=lanRoomHostFlag() end', self.gate)
         self.assertIn("rawset(_G,'ProjectWZMLanRole',lanRoomRole)", self.gate)
-        self.assertIn('lanRoomRole()', self.match)
+        self.assertIn('lanRoomRole(true)', self.match)
         self.assertIn('ProjectWZMLanRole', self.room)
         pump = read(os.path.join(ROOT, 'src', 'lua', 'boot_pump.lua'))
         self.assertIn('lanRoomRole()', pump)
@@ -323,16 +366,66 @@ class LanRoomOverlayTest(unittest.TestCase):
 
 
 
-    def test_join_wait_always_uses_the_original_state_predicate(self):
-        # 原循环的唯一退出条件是 0x17e3698(lc)==2；离线/网络状态表不一致时不能
-        # 只信 0x565bf40 的一张表并回原函数无限等。必须始终走 follow-up。
+    def test_join_wait_uses_the_original_state_predicate(self):
+        # 0x200177c 原循环的唯一退出条件是 0x17e3698(lc)==2。只有判据成立才走
+        # 原函数；否则只跳过第一段等待，走 follow-up + 原第二段标志位循环。
         src = read(JS)
-        self.assertIn('labLanJoinState(lc)', src)
+        self.assertIn('var stRet=labLanJoinState(lc);', src)
+        self.assertIn('if(stRet===2){', src)
+        self.assertIn("state '+stRet+'; original wait", src)
         self.assertIn("state '+stRet+'; wait skipped", src)
-        self.assertIn("labLanJoinFollow(lc)", src)
-        # 旧的一张表判断和原 join 的无限等待调用都不能再是可达路径。
+        self.assertLess(src.index('if(stRet===2){'), src.index("state '+stRet+'; wait skipped"))
+        self.assertLess(src.index("state '+stRet+'; wait skipped"), src.index('labLanJoinFollow(lc)'))
+        # 旧的一张表判断和原 join 的无限等待入口都不能再是可达路径。
         self.assertNotIn('var stBase=labLanB.add(0x565bf40)', src)
         self.assertNotIn('if(!stHas){', src)
+        # 原函数只在 state==2 分支出现一次；异常路径不能再落到无限等。
+        self.assertEqual(src.count('labLanJoinOrig(lc)'), 1)
+
+class LanJoinFixContractTest(unittest.TestCase):
+    def setUp(self):
+        self.src = read(JS)
+        p = json.loads(read(os.path.join(ROOT, "src", "harness", "patches.json")))["patches"]
+        self.by = {x["id"]: x["evidence"]["after"] for x in p}
+
+    def test_scan_calls_full_reset_after_clear(self):
+        s = self.by["lan-search-full-reset"]
+        self.assertIn("const lanFullReset=fn(0xf45d64,'void',[]);", s)
+        self.assertIn("lanReset(-1,1);lanFullReset();", s)
+
+    def test_join_request_is_processed_by_the_scan_tick(self):
+        arm = self.by["lan-join-inline-clean-record-check"]
+        tick = self.by["lan-join-drop-dead-retry"]
+        helper = self.by["lan-search-full-reset"]
+        self.assertNotIn("setInterval(", arm)
+        self.assertNotIn("lanJoin(", arm)
+        self.assertIn('sel.choice!==Number(px[3])', arm)
+        self.assertIn('x.hostname===pj.host&&x.map===pj.map&&x.mode===pj.mode', tick)
+        self.assertIn('matches.length>1', tick)
+        self.assertIn('labLanJoinValidated(sessBuf,matches[0].idx,now)', tick)
+        self.assertNotIn('labLanPendingTimer', helper + arm + tick)
+        self.assertEqual((helper + arm + tick).count('lanJoin('), 1)
+        self.assertLess(helper.index('globalThis.labLanJoinPrepare(buf)'), helper.index('lanJoin(0,buf)'))
+
+    def test_join_tick_executes_real_patch_fragments(self):
+        r = subprocess.run(['node', os.path.join(ROOT, 'tests', 'js', 'lan_join_tick_test.js')],
+                           cwd=ROOT, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stdout[-800:] + r.stderr[-800:])
+        self.assertIn('OK 39 LAN join tick checks', r.stdout)
+
+    def test_host_command_cancels_pending_join(self):
+        a = self.src.index("else if(labSkRes.indexOf('lanhost:')===0)")
+        b = self.src.index("}else if(labSkRes.indexOf('lanadmin:')===0", a)
+        part = self.src[a:b]
+        self.assertIn("if(labSkHostOn)try{globalThis.labLanCancelJoin('host request');}catch(e){}", part)
+        self.assertLess(part.index('labLanCancelJoin'), part.index('globalThis.labLanHostWanted!==labSkHostOn'))
+
+    def test_inline_cleanup_helper_does_the_work_before_join(self):
+        for needle in ("globalThis.labLanJoinPrepare=function(rec){", "labLjInParty(party,me)&1", "labLjSameParty(party,rec)&1", "labLjMk(tmp,v,0x1e)", "labLjLeave(party,tmp)"):
+            self.assertIn(needle, self.src)
+        self.assertIn('var current=labLjPartySlot.readPointer();', self.src)
+        self.assertIn('labLjInParty(current,labLjMe())', self.src)
+
 
 if __name__ == "__main__":
     unittest.main()

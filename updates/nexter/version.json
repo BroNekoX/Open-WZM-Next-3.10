@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "package": "com.activision.callofduty.wzm310x",
-  "version": "70003(v7.0.0-beta3)",
+  "version": "71010(v7.1.0)",
   "base": {
-    "size": 30106530,
-    "sha256": "1b11c98e29b6f6a9b80893260d15e6bab69b151ca1e89d5dfe4037c7d8dab0a9",
-    "download": 87553,
-    "patch": "8e2e516d37129f7db4bce4c58c2bdad0ce9c6c648fa4ba3a9dd330462da48455"
+    "size": 30106527,
+    "sha256": "0ad28c706442bf4ddf24f151c87df51310d52250070c1efd4e6f3451b5f7ff94",
+    "download": 87559,
+    "patch": "b3b375dbed429f7590b7c6a8211536f7e15ddb240a95709a5bbebc07ab08f008"
   },
   "arm": {
-    "size": 346880945,
-    "sha256": "dbe3f85461383bc64fb3665ef66bbefd4689f656fd953a8d5942047940d3abc9",
-    "download": 685711,
-    "patch": "da0270136eadddab06681fe8f23920b26e9c6cf5409e1026a144b487bd0e18a8"
+    "size": 346877349,
+    "sha256": "31442bdb10b27d7132b06c68406659cca9c9d98516b1386fa6a7a1f1902edbe8",
+    "download": 684059,
+    "patch": "a5e35668283b1b8f0190b31ef5506ef3237ba3bb290309c2f02c1fc8f65cac76"
   },
-  "signature": "MEQCIETZJQCID5OfM7dkLUE2rJ5mWxmG2cOyzhhigsUnfSk0AiAn5P3/j02C8xtRyTp8XeuXrWLJr81pt4KAh5DKLK64lA=="
+  "signature": "MEQCIFoyTlqUBkIRIYjg91PTQE5ePNxwYq2qmR7XwdmIumAJAiB3pb9jmpkh49rf93b5u4daXxGnlSsKt+8pwGbaOcRQaQ=="
 }

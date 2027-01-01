@@ -61,8 +61,9 @@ void kbm_pad_leave(GumInvocationContext *ic) {
     /* prompts: resolve them again after a switch, here in the game's controller poll (0x25f41c0 -> 0x2afc904, main
      * thread) where the game's own input-type change 0x1cb91fc does the same (directive invalidation 0x1cb9630 with the
      * phase flag 0x5f81018) */
-    if (km.prompt != km.last_prompt) {
-        km.last_prompt = km.prompt;
+    const int prompt = km.prompt;
+    if (prompt != km.last_prompt) {
+        km.last_prompt = prompt;
         volatile u32 *ph = (volatile u32 *)(km.img + 0x5f81018); u32 ph0 = *ph;
         if (ph0 != 0 && ph0 != 1) *ph = 1;
         ((inval_fn)(km.img + 0x1cb9630))(0);
@@ -73,10 +74,12 @@ void kbm_pad_leave(GumInvocationContext *ic) {
     unsigned char *c = (unsigned char *)(km.img + 0xd7ec740);
     *(volatile u32 *)(c + 0x3c) |= (u32)km.buttons;
     float *ls = (float *)(c + 0x54), *tr = (float *)(c + 0x44);
-    if (km.lx * km.lx > ls[0] * ls[0]) ls[0] = km.lx;
-    if (km.ly * km.ly > ls[1] * ls[1]) ls[1] = -km.ly;   /* the game's struct has up = +1 (Android: up = -1); tested on the Retroid */
-    if (km.lt > tr[0]) tr[0] = km.lt;
-    if (km.rt > tr[1]) tr[1] = km.rt;
+    /* JS can update the volatile fields between comparison and assignment. */
+    const float lx = km.lx, ly = km.ly, lt = km.lt, rt = km.rt;
+    if (lx * lx > ls[0] * ls[0]) ls[0] = lx;
+    if (ly * ly > ls[1] * ls[1]) ls[1] = -ly;  /* Android and the game use opposite Y axes. */
+    if (lt > tr[0]) tr[0] = lt;
+    if (rt > tr[1]) tr[1] = rt;
     km.n_merge++;
 }
 void kbm_stat_enter(GumInvocationContext *ic) {

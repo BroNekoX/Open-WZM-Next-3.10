@@ -756,6 +756,57 @@ static u32 spv_candidates(const u32 *w, u64 words, int *bad, u32 *cls) {
   }
   return mask;
 }
+/* static: reverse/engine/data/ff/shaders.csv, tonemap_pbg_grading.hlsl (10 rows,
+   four distinct modules). Their final OpDot and RGB extracts share the same vec3;
+   grade it once, before the luma/colour fork. Leave alpha and all other passes alone.
+   M[58..61] contain FP32 bits: contrast, saturation, brightness and inverse gamma. */
+static u32 *spv_grade(const u32 *w, u64 *size) {
+  u32 n = (u32)*size;
+  if (!w || (*size != 2243 && *size != 2281)) return 0;
+  u32 hash = 2166136261u;
+  for (u32 i=0; i<n; ++i) hash = (hash ^ w[i]) * 16777619u;
+  if (n == 2243) {
+    if (hash != 0x77cd8750u && hash != 0x0ccead33u && hash != 0xeb97ae82u) return 0;
+  } else if (hash != 0xca0ddf31u) return 0;
+  u32 fn = n == 2243 ? 897 : 935, dot=n-35;
+  u32 f=w[dot+1], vec=f+5, half=f+1, zero=f+4, rgb=w[dot+3], weights=w[dot+4];
+  u32 id=w[3], pos=0;
+  u32 *out=(u32 *)malloc((n+96)*4);
+  if (!out) return 0;
+  for (u32 i=0;i<fn;++i) out[pos++]=w[i];
+  /* All scalar and composite constants precede the first OpFunction. */
+  for (u32 i=0;i<4;++i) {
+    out[pos++]=(4u<<16)|43; out[pos++]=f; out[pos++]=id+i; out[pos++]=M[58+i];
+  }
+  for (u32 i=0;i<3;++i) {
+    u32 v=i==0 ? half : i==1 ? zero : id+3;
+    out[pos++]=(6u<<16)|44; out[pos++]=vec; out[pos++]=id+4+i;
+    out[pos++]=v; out[pos++]=v; out[pos++]=v;
+  }
+  for (u32 i=fn;i<dot;++i) out[pos++]=w[i];
+  /* Shift about 0.5 after mixing toward the engine's own grayscale. Never feed
+     negative channels to Pow; keep positive values above 1 for the next pass. */
+  #define GRADE_OP(op,ty,d,a,b) out[pos++]=(5u<<16)|(op); out[pos++]=(ty); out[pos++]=id+(d); out[pos++]=(a); out[pos++]=(b)
+  #define GRADE_EXT(op,d,a,b) out[pos++]=(7u<<16)|12; out[pos++]=vec; out[pos++]=id+(d); out[pos++]=1; out[pos++]=(op); out[pos++]=(a); out[pos++]=(b)
+  GRADE_OP(148,f,7,rgb,weights);
+  out[pos++]=(6u<<16)|80; out[pos++]=vec; out[pos++]=id+8;
+  out[pos++]=id+7; out[pos++]=id+7; out[pos++]=id+7;
+  GRADE_OP(131,vec,9,rgb,id+8);
+  GRADE_OP(142,vec,10,id+9,id+1);
+  GRADE_OP(129,vec,11,id+8,id+10);
+  GRADE_OP(131,vec,12,id+11,id+4);
+  GRADE_OP(142,vec,13,id+12,id);
+  GRADE_OP(129,vec,14,id+13,id+4);
+  GRADE_OP(142,vec,15,id+14,id+2);
+  GRADE_EXT(40,16,id+15,id+5);
+  GRADE_EXT(26,17,id+16,id+6);
+  #undef GRADE_OP
+  #undef GRADE_EXT
+  for (u32 i=dot;i<n;++i) out[pos++]=w[i]==rgb ? id+17 : w[i];
+  out[3]=id+18;
+  *size=pos;
+  return out;
+}
 /* Static: VkShaderModuleCreateInfo has a 24-byte prefix, codeSize and pCode
    on arm64. Only private output buffers are owned here. Driver calls are synchronous. */
 typedef struct { u64 prefix[3], bytes; const u32 *code; } ModuleInfo;
@@ -765,11 +816,12 @@ int w_sm(void *d, const u8 *ci, const void *al, u64 *out) {
   int bad = 0;
   u32 cls = 0, folds = 0, nf = 0, nid = 0;
   u32 mask = spv_candidates(code, words, &bad, &cls);
-  u32 *owned = 0, *next;
-  int clamped = 0;
+  u32 *owned = M[57] ? spv_grade(code, &words) : 0, *next;
+  int graded = owned != 0, clamped = 0;
+  if (graded) code = owned;
   if (M[40] && (mask & SPV_CLAMP)) {
-    owned = spv_clamp(code, words, &words);
-    if (owned) { code = owned; clamped = 1; }
+    next = spv_clamp(code, words, &words);
+    if (next) { if (owned) free(owned); code = owned = next; clamped = 1; }
   }
   if (M[52] && (mask & SPV_FMA)) {
     next = spv_fma(code, words, &words, &nf);
@@ -796,6 +848,7 @@ int w_sm(void *d, const u8 *ci, const void *al, u64 *out) {
     if (folds) { if (!r) { M[46]++; M[47] += folds; } else M[48]++; }
     if (nf) { if (!r) { M[49]++; M[50] += nf; } else M[51]++; }
     if (nid) { if (!r) { M[53]++; M[54] += nid; } else M[55]++; }
+    if (graded && !r) M[62]++;
     if (clamped) { if (!r) M[42]++; else M[43]++; }
     if (r != 0) r = ((fcsm)R[${IDX.vkCreateShaderModule}])(d, ci, al, out);
   }

@@ -1,12 +1,18 @@
-# VERSION · 当前版本 / 包在哪 / 怎么打一个
+# WZM Next v7.1.0（71010） · 2027-01-01
 
-> 本文件只回答三件事：**现在哪版是最新**、**所有的包都在哪**、**怎么重新打一个**。
-> 改代码的规则在 [`AGENTS.md`](AGENTS.md)，版本历史在 [`CHANGELOG.md`](CHANGELOG.md)，
-> 每个包的体积/hash 明细在 [`dist/MANIFEST.md`](dist/MANIFEST.md)（`python tools/inventory.py --dist` 生成）。
+| Nexter 更新通道 | 内嵌版本 | 增量合计 |
+|---|---|---:|
+| [Next](updates/nexter/version.json) | `71010(v7.1.0)` | 771,618 B |
+| [Recomp](updates/nexter/foreign/version.json) | `71010(v7.1.0-recomp.202701010023-otherwzm)` | 2,466,153 B |
+
+在 Nexter 首页检查更新。选择对应的通道，按系统提示确认安装。无需卸载。仓库不提供游戏 APK 或私有签名材料。见 [更新说明](docs/NEXTER-UPDATE.md) 与 [版本切换](docs/FOREIGN-MODE.md)。
+
+## 历史记录
+
 > 2026-12-17：对外升级到 **v6.7**（v6.6.3 开发线定版）—— 启动页真实状态显示、多人阵营、LAN 过局/踢人和其它修复见 [CHANGELOG](CHANGELOG.md)。
 > **2026-12-18：v6.7 之后还有一条开发线（未出对外包）**：LAN 二轮修复、guest 自绘房间层（房主回选择页）、统一 LAN 角色、配装存储回退 otherwzm records、对局页 2×4 同款卡、251 单测；内部包 `dist/internal/v6.8-dev.apks` 已打；见 CHANGELOG 的 v6.8-dev 段与 [docs/LAN-NEXT.md](docs/LAN-NEXT.md)。v6.7 对外包未改。
 
-## 1. 当前最新
+## 1. 历史版本 v6.7
 
 | 项 | 值 |
 |---|---|
